@@ -1,0 +1,11 @@
+.env
+.envaudit-spend.*
+.envaudit-cache/
+corpus/terminal-wrench/
+results/*/
+__pycache__/
+*.pyc
+.DS_Store
+*.egg-info/
+.venv/
+results/*.log

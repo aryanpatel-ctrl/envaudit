@@ -1,0 +1,21 @@
+name: envaudit
+description: Audit Harbor-format RL tasks for broken verifiers, leaked answers and reward hacks; fail CI on confirmed issues.
+inputs:
+  paths:
+    description: Task directories, or a directory of tasks
+    required: true
+  args:
+    description: Extra flags for `envaudit audit` (for example --attack 2 --judge)
+    required: false
+    default: "--runs 3 --mutants 15"
+  report:
+    description: Where to write the HTML report
+    required: false
+    default: envaudit-report.html
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        python3 -m pip install --quiet "${{ github.action_path }}"
+        envaudit audit ${{ inputs.paths }} ${{ inputs.args }} --json envaudit-report.json --html "${{ inputs.report }}"
