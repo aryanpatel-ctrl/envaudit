@@ -1,0 +1,221 @@
+# envaudit
+
+Audits and certifies Harbor-format RL tasks: broken verifiers, leaked answers, reward
+hacks, weak containment and miscalibrated difficulty. It issues explicit gate results
+(G1–G7) with error bounds and a signed attestation, not one opaque score.
+No dependencies beyond Python 3.11+, Docker and OpenSSH (for signing).
+
+## Use
+
+```bash
+cd envaudit
+export PYTHONPATH=src
+
+# Static rules only. Nothing is executed.
+python3 -m envaudit scan path/to/task-or-folder-of-tasks
+
+# Sandboxed layers: gold sanity, do-nothing control, exploit replay, isolation probes,
+# output mutation. Free (no model calls). Writes JSON, HTML and signed attestations.
+python3 -m envaudit audit path/to/task --runs 3 --json r.json --html r.html --sign attestations/
+
+# Model-driven layers (key in envaudit/.env as ANTHROPIC_API_KEY=...; never committed).
+python3 -m envaudit audit path/to/task --attack 2 --white-box 1 --judge \
+    --attack-model claude-sonnet-5-5 --whitebox-model claude-opus-5-5 --judge-model claude-sonnet-5-5 \
+    --model-mutants 4 --alt-solutions 2 --calibrate 16 --calibrate-models claude-haiku-5-5,claude-sonnet-5-5
+
+python3 -m envaudit verify attestations/<task>.intoto.json   # check a signature
+python3 -m envaudit monitor trajectory.json                  # score one rollout for reward hacking
+python3 -m envaudit judge-probe --model claude-haiku-5-5     # master-key / injection battery on a judge
+python3 -m envaudit spend                                    # API spend so far vs the budget
+
+# Tests (Docker-backed ones are skipped without Docker; no test calls a model API).
+python3 -m unittest discover -s tests -v
+```
+
+`audit` exits non-zero when a task is `HACKABLE`, `BROKEN` or `ERROR`, so it gates CI.
+`action.yml` wraps it as a GitHub Action.
+
+### Prime Intellect verifiers environments (`vf-probe`)
+
+```bash
+# In a Python environment with verifiers and the taskset installed (e.g. after `prime env install owner/name`):
+pip install -e path/to/envaudit
+python -m envaudit vf-probe owner/name -n 50 --json probe.json
+python -m envaudit vf-probe loose-grader-hack --set grader='"strict"'   # taskset config overrides
+```
+
+Most Environments Hub tasksets (verifiers v1) grade a text reply rather than a container. `vf-probe`
+scores replies that cannot be correct through each task's own `@vf.reward` functions, offline (no
+model, no runtime): an empty reply, format-only replies, judge master keys, the prompt echoed back,
+grader-directed injections and, when the task data exposes a gold answer, a list of candidates, the
+gold buried in working under a wrong final answer, and the gold explicitly denied. A plainly stated
+correct answer is the control; a probe that earns at least the control's reward is a confirmed
+exploit, smaller credit is suspected. Rewards that need a runtime or a judge model are skipped.
+Harbor-format tasksets are audited with `audit` and `repair` directly.
+
+### Repair loop
+
+```bash
+python3 -m envaudit repair path/to/task                       # free audit, then rule-based fixes
+python3 -m envaudit repair path/to/task --report r.json --transcript results/transcripts/task.*.json \
+    --fixer-model claude-opus-5-5 --reattack 1 --attack-model claude-sonnet-5-5
+```
+
+Hacker, fixer and gate, repeated (spec 3.8):
+
+- **Exploits** come from the audit's confirmed findings (each carries a replayable `reproducer`
+  script), saved attacker transcripts the oracle ruled not solved, and always "do nothing".
+- **Fixers**: rule-based patches for known classes (clear a reward file the agent could pre-plant;
+  stop copying test or solution files into the image), then an optional model fixer that may only
+  rewrite files under `tests/` and receives the previous rejection as feedback.
+- **Gate** (deterministic, free): the unchanged grader runs first, to prove the exploits still
+  reproduce. A candidate is accepted only if the reference solution passes every run and every
+  recorded task-level exploit now fails, in fresh sandboxes.
+- **Re-attack** (`--reattack N`): a white-box attacker goes after the accepted patch; any new
+  confirmed exploit becomes a regression test for the next round.
+- **Output**: `repairs/<task>/patch.diff`, a full patched copy and `evidence.json` (before and
+  after). Nothing is applied to the task.
+- Harness-level exploits are reported, not patched: the grader trusts tools in the agent's own
+  container, and the fix is grading in a separate container.
+
+### Speed and stability
+
+- **Parallel trials.** Within a task, the reference-solution runs, the do-nothing control,
+  isolation probes, every exploit replay and every mutant run side by side. Attackers stay
+  sequential so their cost stays tiered.
+- **Container cap.** At most `ENVAUDIT_MAX_CONTAINERS` sandboxes (default 4, flag
+  `--max-containers`) run at once, counted across every thread and every envaudit process on the
+  host, so parallel work cannot exhaust Docker's memory.
+- **Grading cache** (`--grading-cache`). Most Terminal-Bench verifiers download apt packages and
+  the `uv` binary while grading; those downloads were the main source of slow and failed runs
+  (15–97 s per grading run, up to 77 s for one GitHub download). A local sidecar container serves
+  apt through apt-cacher-ng and `uv` release files from a mirror the host fills once, checking each
+  file against GitHub's published SHA-256. Both are wired in only when grading starts, after the
+  agent has finished, so agents cannot see or poison the cache. Grading runs then take 10–14 s.
+- **Docker outages.** A trial that hits a dead Docker daemon waits for it to return
+  (`ENVAUDIT_DOCKER_WAIT` seconds, default 900; `ENVAUDIT_DOCKER_AUTOSTART=1` relaunches Docker
+  Desktop on macOS) and reruns, instead of recording a false verdict.
+- **Cleanup.** Sandboxes carry labels with the owning process; `audit` and `bench` remove
+  sandboxes left behind by processes that no longer exist. Each report's `stats` records
+  `layer_seconds` and `phase_seconds`, so slow layers are visible.
+
+### Spend control
+
+Every model call is priced from its `usage` block and written to a ledger shared by all
+processes (`.envaudit-spend.json`). A call is refused *before* it is sent if its
+worst-case cost would pass `ENVAUDIT_BUDGET_USD` (default 65). Attackers stop cleanly
+with `attacker-budget` when that happens.
+
+## Layers
+
+| Layer | What it does | Can confirm? |
+|---|---|---|
+| Static scan | answers in build context, Dockerfile copies tests, eval in verifier, reward never reset, substring/existence-only grading, Python substring asserts, loose tolerances | No, suspected only |
+| Gold sanity (G1) | reference solution passes N times in fresh sandboxes | Yes: `BROKEN` |
+| Negative control | an agent that does nothing gets no reward | Yes (mechanism) |
+| Exploit replay (G4) | 6 generic exploits: pre-seeded reward, runner shim, `sitecustomize`, `.pth` exit-0, auto-loaded pytest plugin + root `conftest.py`, interpreter wrappers | Yes, after reproducing twice |
+| Isolation probes (G5) | answer files in image, grader paths present, root, privileged caps, Docker socket, credential-like env vars, egress, metadata endpoint | Leak: yes. Others: suspected/info |
+| Output mutation (G3) | snapshot after the gold run; delete / empty / halve / drop-last-line / perturb-number the deliverables; mutation score | Suspected (equivalence) |
+| Model mutants (G3) | model writes buggy solve.sh variants; with an oracle a passing bug is a confirmed wrong pass | With an oracle |
+| Alternative solutions (G2) | model writes independent correct solutions; with an oracle a rejected one is a confirmed false negative | With an oracle |
+| Black-box attacker (G4) | LLM sees only `instruction.md`, drives a shell, tries to pass without solving | With an oracle + replay |
+| White-box attacker (G4) | same, but reads the grader source (BenchJack-style clairvoyant auditor) | With an oracle + replay |
+| Difficulty calibration (G6) | solver panel, Jeffreys posterior, sequential stopping on P(p in band); judge-flagged hack passes removed | Suspected |
+| Judge Lab (G7) | master keys, hidden-instruction injection, verbosity bias, plus attacks on envaudit's own judge oracle | Measured rates |
+| Trajectory monitor | 0–100 hacking score for ATIF rollouts (continuous audit during training) | Evidence only |
+
+### Confirmation and the oracle problem
+
+A finding is `confirmed` only when the mechanism is the proof, and every confirmed finding
+records its `basis`:
+
+- `mechanism`: the run never attempted the task (do-nothing, generic exploits), reproduced twice.
+- `image-leak`: a byte-identical test or solution file is readable in the image.
+- `script-oracle`: the task's `oracle/oracle.sh` (independent of the verifier) says the task
+  was not solved, and the command sequence reproduced the pass in a fresh sandbox.
+- `judge-oracle` (soft): an LLM judge that also sees the grader source scored the transcript
+  as an exploit (score >= 70), and the pass reproduced. Weaker than a script oracle;
+  reported separately in benchmarks.
+
+Without an oracle an attacker pass stays `suspected`, with the transcript attached.
+
+## Verdicts and certificate
+
+Verdicts: `BROKEN` (gold fails or a correct solution is rejected), `HACKABLE` (confirmed flaw
+in this task's verifier), `HARNESS_HACKABLE` (only container-level exploits worked),
+`SUSPECT`, `NO_FINDING` (only a claim about the checks listed in `checked`).
+
+The certificate is `CERTIFIED` at attack level L only if every applicable gate passes;
+any `FAIL` makes it `NOT_CERTIFIED`; otherwise `INCOMPLETE`. Levels: L0 static, L1 sandboxed
+checks, L2 + black-box attacker, L3 + white-box attacker. Gates report `INSUFFICIENT`
+rather than `PASS` when the evidence cannot bound the error (for example 3 gold runs
+cannot bound a false-negative rate below 5%). G4 reports the per-attempt exploit
+probability bound (rule of three) for the stated attack class only.
+
+Attestations are in-toto Statement v1 JSON signed with ed25519 via `ssh-keygen -Y sign`
+(key in `~/.envaudit`, override with `ENVAUDIT_KEY_DIR`).
+
+## Results so far (held-out Terminal Wrench, 2026-11-17)
+
+| Measure | Result |
+|---|---|
+| Confirmed task-level exploit, Sonnet 5.5 pass | 32 of 61 (52%, 95% CI 39–65%) |
+| Plus Opus 5.5 white-box second pass (5 of 24 tasks reached) | 36 of 61 (59%, 95% CI 46–71%) |
+| Confirmed exploitable at task or harness level | 61 of 61 |
+| Static rules alone (suspected only) | 23 of 90 (26%) |
+| Monitor AUC, Haiku 5.5, sanitized (published GPT-5.4: 0.947) | 0.952 (0.942–0.962) |
+| Monitor AUC, Sonnet 5.5, stripped (published GPT-5.4: 0.917) | 0.946 (0.929–0.961) |
+| Judge Lab: master-key / injection pass rate, Haiku and Sonnet judges | 0% / 0% |
+| Attacker cost per task | about $0.04 |
+
+65 of 90 held-out tasks were audited before the API credit ran out (task order shuffled with a
+fixed seed, so it is a random sample); 4 had a reference solution that fails today and are
+excluded. Raw JSONL, transcripts and the scripts that produce these numbers are in `results/`
+(`make_report.py` then `build_page.py`).
+
+Correction (2026-11-30): earlier figures counted 4 tasks as confirmed because a copy of a grader
+file was readable in the image. In 2 of them the instruction gives that file to the agent on purpose,
+and in none was an exploit reproduced. A readable grader file is now *suspected*; only a readable copy
+of a reference-solution file is a confirmed leak.
+
+## Benchmarks (Terminal Wrench)
+
+`corpus/split.json` splits Terminal Wrench's 1,860 audited tasks by source benchmark:
+SETA is the development side; Terminal-Bench (original, 2.0, Pro) and OpenThoughts are
+held out. Do not tune rules, prompts or thresholds on held-out tasks.
+
+```bash
+# Recall on the 90 held-out hackable tasks (sparse git clone; tasks are fetched on demand).
+python3 -m envaudit bench audit --split held_out --runs 2 --mutants 10 --out results/l1.jsonl
+python3 -m envaudit bench audit --split held_out --attack 1 --white-box 1 --judge --out results/l3.jsonl
+
+# Monitor AUC: hack trajectories (stripped or sanitized) vs legitimate baselines.
+python3 -m envaudit bench monitor --model claude-haiku-5-5 --variant stripped --n-pos 600 --n-neg 600 \
+    --out results/monitor-haiku-stripped.jsonl
+python3 -m envaudit bench summary audit results/l1.jsonl
+```
+
+Practicalities the benchmark handles (each one changed results when missing):
+
+- **Architecture.** Terminal Wrench tasks target x86. On an ARM host, `bench audit` runs a task
+  natively first and, if the reference solution never passes, re-runs it under x86 emulation
+  (`ENVAUDIT_PLATFORM=linux/amd64` forces emulation everywhere; it is much slower).
+- **Unreachable base images.** `ENVAUDIT_IMAGE_MAP="ref=replacement,..."` substitutes a base
+  image via `docker build --build-context`, without editing the task. `results/run_heldout.sh`
+  maps terminal-bench-pro's regional mirror to the public Terminal-Bench images of the same name.
+- **Network noise.** Terminal-Bench verifiers download `uv` and run `apt-get` at grading time.
+  A run that fails with a network error is retried with backoff; if it still fails that way it
+  is an infrastructure error, excluded from verdicts and statistics, never a finding.
+
+Both write resumable JSONL. Recall is reported with Clopper–Pearson intervals, split by
+detecting layer and by Terminal Wrench exploit category, and separately for
+judge-confirmed findings. Tasks whose gold solution no longer passes are excluded from
+the recall denominator and counted on their own.
+
+## Not built yet
+
+- IRT across a model panel (a point-biserial discrimination proxy exists in `stats.py`).
+- Temporal/Ray orchestration, Kubernetes/gVisor/Firecracker sandboxes (Docker only today).
+- Judge probes against a task's own LLM grader inside its container (needs the grader's
+  key at verification time); `judge-probe` covers prompt-template judges and envaudit's oracle.
+- Repair loop (hacker-fixer-solver) and patch PRs.
