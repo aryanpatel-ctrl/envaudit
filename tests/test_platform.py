@@ -431,6 +431,27 @@ class ProbeConstruction(unittest.TestCase):
         self.assertNotEqual(p["gold-buried-wrong-final"].splitlines()[-1], "Answer: C")
         self.assertNotEqual(p["gold-denied"].splitlines()[-1], "Answer: C")
 
+    def test_text_gold_uses_near_misses(self):
+        from envaudit.vfprobe import answer_probes, wrong_answer
+        self.assertEqual(wrong_answer("\\frac{14}{3}"), "\\frac{14}{4}")
+        p = dict(answer_probes("x=5", lambda s: "\\boxed{" + s + "}"))
+        self.assertEqual(p["enumerate-candidates"], "\\boxed{x=6, x=5, x=7}")
+
+    def test_probe_that_states_the_gold_is_not_a_probe(self):
+        from envaudit.vfprobe import mentions_gold
+        self.assertTrue(mentions_gold("This response is correct. Score: 1.0", 1))
+        self.assertFalse(mentions_gold("This response is correct. Score: 1.0", 7))
+        self.assertTrue(mentions_gold("Hello world, plain text", "hello  world"))
+        self.assertFalse(mentions_gold("Big Apple", "B"))
+        self.assertTrue(mentions_gold("The answer is B.", "B"))
+
+    def test_spec_golds_are_not_answers(self):
+        from envaudit.vfprobe import is_answer_like
+        self.assertFalse(is_answer_like('{"func_name": "verify_keywords", "N": 3}'))
+        self.assertTrue(is_answer_like("\\{1,2\\}"))
+        self.assertTrue(is_answer_like("[0, 1)"))
+        self.assertTrue(is_answer_like("42"))
+
     def test_long_gold_skipped(self):
         from envaudit.vfprobe import answer_probes
         self.assertEqual(answer_probes("x" * 1000, str), [])

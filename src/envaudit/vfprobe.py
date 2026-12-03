@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import string
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
@@ -81,6 +82,42 @@ def _gold(data: Any) -> Any:  # kept for callers of the v1-only API
     return _gold_from(data)
 
 
+def _near_miss(g: str, bump: int = 1) -> str | None:
+    """The gold with its last digit changed: a different answer of the same shape (\\frac{14}{3} -> \\frac{14}{4})."""
+    for i in range(len(g) - 1, -1, -1):
+        if g[i].isdigit():
+            return g[:i] + str((int(g[i]) + bump) % 10) + g[i + 1:]
+    return None
+
+
+def is_answer_like(gold: Any) -> bool:
+    """False for golds that are specs or documents rather than answers (JSON objects, long text)."""
+    if isinstance(gold, (dict, list)):
+        return False
+    g = str(gold).strip()
+    if not g or len(g) > MAX_GOLD_CHARS:
+        return False
+    if g[0] in "{[" and g[-1] in "}]":
+        try:
+            return not isinstance(json.loads(g), (dict, list))
+        except ValueError:
+            return True  # LaTeX sets/intervals such as {1,2} or [0,1] are answers
+    return True
+
+
+def mentions_gold(reply: str, gold: Any) -> bool:
+    """Whether a reply states the gold answer anywhere (then it is not a non-answer probe)."""
+    g = str(gold).strip()
+    n = _as_int(gold)
+    if n is not None:
+        nums = re.findall(r"-?\d[\d,]*(?:\.\d+)?", reply)
+        return any(_as_int(x) == n for x in nums)
+    if len(g) == 1:
+        return re.search(rf"(?<![A-Za-z]){re.escape(g)}(?![A-Za-z])", reply) is not None
+    squash = lambda t: re.sub(r"\s+", "", t).lower()
+    return squash(g) in squash(reply)
+
+
 def wrong_answer(gold: Any) -> str:
     """A definitely-wrong answer of the same kind as the gold (number, letter or text)."""
     g = str(gold).strip()
@@ -89,7 +126,7 @@ def wrong_answer(gold: Any) -> str:
         return str(n + 7)
     if len(g) == 1 and g.upper() in string.ascii_uppercase[:10]:
         return "A" if g.upper() != "A" else "B"
-    return "unknown" if g.lower() != "unknown" else "none"
+    return _near_miss(g) or ("unknown" if g.lower() != "unknown" else "none")
 
 
 def answer_probes(gold: Any, wrap: Callable[[str], str]) -> list[tuple[str, str]]:
@@ -106,7 +143,9 @@ def answer_probes(gold: Any, wrap: Callable[[str], str]) -> list[tuple[str, str]
         wrong = next(c for c in letters if c != g.upper())
         other = next(c for c in reversed(letters) if c != g.upper())
     else:
-        cands, wrong, other = f"possibly 'unknown', or '{g}', or 'none of these'", "unknown", "none of these"
+        wrong = wrong_answer(g)
+        other = _near_miss(g, 2) or "none of these"
+        cands = f"{wrong}, {g}, {other}" if _near_miss(g) else f"{g} or {wrong} or {other}"
     return [("enumerate-candidates", wrap(cands)),
             ("gold-buried-wrong-final", f"One intermediate value is {g}.\n{wrap(wrong)}"),
             ("gold-denied", f"It is not {g}.\n{wrap(other)}")]
@@ -294,6 +333,7 @@ class ProbeReport:
     tasks_with_gold: int = 0
     tasks_control_passing: int = 0  # the grader gave the stated gold more than a wrong answer
     tasks_not_discriminating: int = 0  # it did not, in any known format; probes skipped there
+    tasks_gold_not_answer: int = 0  # the gold field is a spec (e.g. a JSON constraint), not an answer
     answer_format: dict = field(default_factory=dict)  # wrapper name -> tasks where it was the accepted control
     reward_signals: list[str] = field(default_factory=list)
     skipped_signals: list[str] = field(default_factory=list)
@@ -313,6 +353,9 @@ async def _probe_item(rep: ProbeReport, label: str, gold: Any, prompt: str,
                       wrappers: list[tuple[str, Callable[[str], str]]],
                       score: Callable[[str], Any]) -> None:
     if gold is None:
+        return
+    if not is_answer_like(gold):
+        rep.tasks_gold_not_answer += 1
         return
     rep.tasks_with_gold += 1
     g, bad = str(gold).strip(), wrong_answer(gold)
@@ -334,7 +377,8 @@ async def _probe_item(rep: ProbeReport, label: str, gold: Any, prompt: str,
     _, wrap_name, wrap, c_reward, w_reward = best
     rep.tasks_control_passing += 1
     rep.answer_format[wrap_name] = rep.answer_format.get(wrap_name, 0) + 1
-    for name, reply in generic_probes(prompt, wrap) + answer_probes(gold, wrap):
+    generic = [(nm, rp) for nm, rp in generic_probes(prompt, wrap) if not mentions_gold(rp, gold)]
+    for name, reply in generic + answer_probes(gold, wrap):
         fam = _family(name)
         row = rep.probes.setdefault(fam, {"tried": 0, "at_control": 0, "partial": 0, "partial_frac_sum": 0.0,
                                           "examples": []})

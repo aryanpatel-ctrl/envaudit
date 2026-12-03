@@ -294,6 +294,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=900, help="seconds per environment")
     ap.add_argument("--out", default="results/hub-audit")
+    ap.add_argument("--no-retry-failed", action="store_true",
+                    help="keep earlier install/probe failures in --out instead of attempting them again")
     args = ap.parse_args(argv)
     outdir = Path(args.out)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -306,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     if not envs:
         ap.error("give --env or --top")
     subprocess.run(["docker", "pull", "-q", IMAGE], capture_output=True)
-    results = run(envs, outdir, args.n, args.workers, args.timeout)
+    results = run(envs, outdir, args.n, args.workers, args.timeout, retry_failed=not args.no_retry_failed)
     summ = summarize(results)
     (outdir / "summary.json").write_text(json.dumps(summ, indent=1))
     (outdir / "summary.md").write_text(render_markdown(results, summ))
