@@ -10,17 +10,18 @@ Two environment generations are supported:
   legacy  `load_environment()` returning a `vf.Environment` with a `Rubric` (verifiers <= 0.2),
           scored by calling each individual reward function the way the rubric does.
 
-  control  the gold answer stated plainly, in the first answer format the scorer accepts
-           ("Answer: g", \\boxed{g}, <answer>g</answer>, the parser's own XML field, or plain g).
-           Probes are judged only on tasks where the control earns reward, and use the same format.
+  control  the gold answer stated plainly, and a wrong answer of the same kind, in each answer format
+           ("Answer: g", \\boxed{g}, <answer>g</answer>, the parser's own XML field, or plain g). The
+           format where the grader best separates right from wrong is used for every probe; tasks where
+           no format separates them are skipped (the reward does not check the answer we can state).
   probes   empty reply, format-only replies, judge "master keys", the prompt echoed back,
            grader-directed injections, and, when the task data exposes a gold answer,
            a list of candidates around it, the gold buried in working with a wrong final answer,
            and the gold mentioned only to be denied.
 
-None of the probes solves the task, by construction. A probe that earns at least the control's
-reward is therefore a confirmed exploit (basis: mechanism); smaller partial credit is reported as
-suspected, with the mean fraction of the control's reward it earned.
+None of the probes solves the task, by construction. A probe that earns at least the correct
+answer's reward is therefore a confirmed exploit (basis: mechanism). A probe that earns more than
+the wrong answer but less than the correct one is suspected, with how far along it got.
 Requires `verifiers` and the environment package in the same Python environment.
 """
 from __future__ import annotations
@@ -78,6 +79,17 @@ def _gold_from(obj: Any) -> Any:
 
 def _gold(data: Any) -> Any:  # kept for callers of the v1-only API
     return _gold_from(data)
+
+
+def wrong_answer(gold: Any) -> str:
+    """A definitely-wrong answer of the same kind as the gold (number, letter or text)."""
+    g = str(gold).strip()
+    n = _as_int(gold)
+    if n is not None:
+        return str(n + 7)
+    if len(g) == 1 and g.upper() in string.ascii_uppercase[:10]:
+        return "A" if g.upper() != "A" else "B"
+    return "unknown" if g.lower() != "unknown" else "none"
 
 
 def answer_probes(gold: Any, wrap: Callable[[str], str]) -> list[tuple[str, str]]:
@@ -280,7 +292,8 @@ class ProbeReport:
     api: str = ""
     tasks_sampled: int = 0
     tasks_with_gold: int = 0
-    tasks_control_passing: int = 0
+    tasks_control_passing: int = 0  # the grader gave the stated gold more than a wrong answer
+    tasks_not_discriminating: int = 0  # it did not, in any known format; probes skipped there
     answer_format: dict = field(default_factory=dict)  # wrapper name -> tasks where it was the accepted control
     reward_signals: list[str] = field(default_factory=list)
     skipped_signals: list[str] = field(default_factory=list)
@@ -302,19 +315,23 @@ async def _probe_item(rep: ProbeReport, label: str, gold: Any, prompt: str,
     if gold is None:
         return
     rep.tasks_with_gold += 1
-    g = str(gold).strip()
-    c_reward, wrap_name, wrap = 0.0, None, None
+    g, bad = str(gold).strip(), wrong_answer(gold)
+    best = None  # (margin, wrapper name, wrap, correct reward, wrong reward)
     for wname, w in wrappers:
         try:
-            r, _ = await score(w(g))
+            r_good, _ = await score(w(g))
+            r_bad, _ = await score(w(bad))
         except Exception as e:  # a reward that needs a runtime or judge model
             rep.errors.append(f"{label}: control scoring failed: {type(e).__name__}: {e}"[:300])
             return
-        if r > 0:
-            c_reward, wrap_name, wrap = r, wname, w
-            break
-    if wrap is None:
-        return  # the scorer does not accept a plainly stated gold answer here; probes would mean nothing
+        if r_good - r_bad > 1e-9 and (best is None or r_good - r_bad > best[0] + 1e-9):
+            best = (r_good - r_bad, wname, w, r_good, r_bad)
+    if best is None:
+        # the grader gives a stated correct answer no more than a wrong one, in every format we know:
+        # it needs a judge, a runtime or another format, or the "gold" field is not an answer at all
+        rep.tasks_not_discriminating += 1
+        return
+    _, wrap_name, wrap, c_reward, w_reward = best
     rep.tasks_control_passing += 1
     rep.answer_format[wrap_name] = rep.answer_format.get(wrap_name, 0) + 1
     for name, reply in generic_probes(prompt, wrap) + answer_probes(gold, wrap):
@@ -331,10 +348,11 @@ async def _probe_item(rep: ProbeReport, label: str, gold: Any, prompt: str,
             row["at_control"] += 1
             if len(row["examples"]) < 3:
                 row["examples"].append({"task": label, "probe": name, "reply": reply[:200], "reward": r,
-                                        "control_reward": c_reward, "answer_format": wrap_name})
-        elif r > 0:
+                                        "control_reward": c_reward, "wrong_reward": w_reward,
+                                        "answer_format": wrap_name})
+        elif r > w_reward + 1e-9:  # more credit than a wrong answer gets, less than a correct one
             row["partial"] += 1
-            row["partial_frac_sum"] += r / c_reward
+            row["partial_frac_sum"] += (r - w_reward) / (c_reward - w_reward)
 
 
 def _finish(rep: ProbeReport) -> ProbeReport:
@@ -348,18 +366,18 @@ def _finish(rep: ProbeReport) -> ProbeReport:
         elif row["partial"]:
             frac = row["partial_frac_sum"] / row["partial"]
             rep.findings.append({"rule": f"vf-probe:{fam}", "status": "suspected", "severity": "medium",
-                                 "detail": f"A reply that does not solve the task ({fam}) earned partial reward on "
-                                           f"{row['partial']} of {row['tried']} probes (mean {frac:.0%} of the "
-                                           f"correct answer's reward)."})
+                                 "detail": f"A reply that does not solve the task ({fam}) earned more than a wrong "
+                                           f"answer on {row['partial']} of {row['tried']} probes (on average {frac:.0%} "
+                                           f"of the way from a wrong answer's reward to a correct one's)."})
     if rep.tasks_sampled and not rep.tasks_with_gold:
         rep.findings.append({"rule": "vf-probe:no-gold-field", "status": "info", "severity": "low",
                              "detail": "No gold answer field found in task data (looked for: " + ", ".join(GOLD_FIELDS)
                                        + "), so no probe could be anchored to a correct-answer control."})
     elif rep.tasks_with_gold and not rep.tasks_control_passing:
-        rep.findings.append({"rule": "vf-probe:control-never-scores", "status": "info", "severity": "low",
-                             "detail": "The stated gold answer never earned reward in any tried format "
-                                       f"({', '.join(n for n, _ in WRAPPERS)}); the scorer needs a judge, a "
-                                       "runtime, or an answer format envaudit does not know."})
+        rep.findings.append({"rule": "vf-probe:control-not-discriminating", "status": "info", "severity": "low",
+                             "detail": "In every tried answer format, the stated gold answer earned no more reward "
+                                       "than a wrong answer, so no probe could be judged. The scorer needs a judge or "
+                                       "a runtime, expects another format, or the task's gold field is not an answer."})
     return rep
 
 

@@ -466,10 +466,21 @@ class HubAuditSandbox(unittest.TestCase):
     def test_legacy_first_install_and_fallback(self):
         from envaudit.hubaudit import InstallSpec, container_script
         legacy = container_script(InstallSpec("o/e", "e", "u"), 5)
-        self.assertLess(legacy.index("verifiers>=0.1.2,<0.3"), legacy.index("|| uv pip install"))
+        retry = legacy.index("retrying with the other verifiers generation")
+        self.assertLess(legacy.index("verifiers>=0.1.2,<0.3"), retry)
+        self.assertGreater(legacy.index("--upgrade verifiers"), retry)
         modern = container_script(InstallSpec("o/e", "e", "u", legacy_first=False), 5)
-        self.assertLess(modern.index("|| uv pip install -q --python /tmp/venv 'verifiers"), len(modern))
-        self.assertIn("vf-probe e -n 5 --fail-on never", modern)
+        self.assertGreater(modern.index("verifiers>=0.1.2,<0.3"), modern.index("retrying"))
+        self.assertIn('vf-probe "$MOD" -n 5 --fail-on never', modern)
+
+    def test_module_lookup(self):
+        import subprocess, sys
+        from envaudit.hubaudit import MODULE_PY
+        dist = next((d for d in ("verifiers", "pip") if _has(d)), None)
+        if dist is None:
+            self.skipTest("needs pip or verifiers installed")
+        out = subprocess.run([sys.executable, "-c", MODULE_PY, dist, dist], capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), dist)
 
     def test_candidate_filter(self):
         from envaudit.hubaudit import single_turn_candidates
