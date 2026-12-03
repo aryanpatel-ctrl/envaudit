@@ -1,7 +1,7 @@
 [project]
 name = "envaudit"
-version = "0.2.0"
-description = "Audit Harbor-format RL tasks for broken verifiers, leaks and reward hacks"
+version = "0.3.0"
+description = "Audit RL environments (Harbor tasks, verifiers environments) for broken verifiers, leaks and reward hacks"
 requires-python = ">=3.11"
 dependencies = []
 

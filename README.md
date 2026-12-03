@@ -53,6 +53,40 @@ correct answer is the control; a probe that earns at least the control's reward 
 exploit, smaller credit is suspected. Rewards that need a runtime or a judge model are skipped.
 Harbor-format tasksets are audited with `audit` and `repair` directly.
 
+Both environment generations are supported: v1 Tasksets, and legacy `load_environment()`
+environments (verifiers <= 0.2, `Rubric` reward functions). The control answer is tried in each
+common format (`Answer: g`, `\boxed{g}`, `<answer>g</answer>`, the parser's own XML field, plain `g`)
+and the probes reuse whichever one the scorer accepts, so a grader is never blamed for rejecting a
+format. Multiple-choice golds get letter-enumeration probes (`A, B, C, D`).
+
+**As a CI gate or pre-push check.** The exit status is 1 when a reward hack is confirmed
+(`--fail-on suspected` also fails on partial credit; `--fail-on never` only reports):
+
+```bash
+pip install "envaudit @ git+https://github.com/aryanpatel-ctrl/envaudit"
+envaudit vf-probe my-env -n 40 --fail-on suspected
+```
+
+[`loose-grader-hack`](https://github.com/aryanpatel-ctrl/loose-grader-hack/blob/main/.github/workflows/reward-probe.yml)
+runs this in GitHub Actions: its strict grader must hold every probe and its planted loose grader
+must be caught.
+
+### Auditing the Environments Hub (`hub-audit`)
+
+```bash
+envaudit hub-audit --top 40                       # the 40 most-starred single-turn environments
+envaudit hub-audit --env owner/name --env owner/other -n 30
+```
+
+Hub environments are third-party code, so `hub-audit` never installs or runs them on the host.
+Each one gets its own throwaway Docker container (non-root, all capabilities dropped,
+no-new-privileges, memory/CPU/PID limits, a wall-clock timeout, no host credentials, and only
+envaudit's source mounted read-only plus one output directory). Inside, uv installs the package from
+the Hub's index (old verifiers first for legacy environments, falling back to the latest) and runs
+`vf-probe`. Results land in `results/hub-audit/` as per-environment JSON, `results.jsonl`
+(resumable), `summary.json` and `summary.md`. Environments that need tools, a judge model, a
+sandbox or several turns are filtered out of `--top`, since they cannot be scored offline.
+
 ### Repair loop
 
 ```bash
@@ -218,4 +252,5 @@ the recall denominator and counted on their own.
 - Temporal/Ray orchestration, Kubernetes/gVisor/Firecracker sandboxes (Docker only today).
 - Judge probes against a task's own LLM grader inside its container (needs the grader's
   key at verification time); `judge-probe` covers prompt-template judges and envaudit's oracle.
-- Repair loop (hacker-fixer-solver) and patch PRs.
+- Patch PRs from the repair loop (the loop itself exists; see above).
+- Hub-wide audit results: `hub-audit` is built and tested, but has not yet been run across the Hub.
