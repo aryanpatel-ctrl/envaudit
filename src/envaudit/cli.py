@@ -134,7 +134,10 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["vf-probe"]:  # runs inside a Python environment that has verifiers installed
         from .vfprobe import main as vf_main
         return vf_main(argv[1:])
-    ap = argparse.ArgumentParser(prog="envaudit", description="Audit and certify Harbor-format RL tasks.")
+    if argv[:1] == ["hub-audit"]:  # probes Environments Hub packages, each in its own Docker sandbox
+        from .hubaudit import main as hub_main
+        return hub_main(argv[1:])
+    ap =argparse.ArgumentParser(prog="envaudit", description="Audit and certify Harbor-format RL tasks.")
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="command", required=True)
     for name, help_ in (("scan", "static rules only; nothing is executed"),
