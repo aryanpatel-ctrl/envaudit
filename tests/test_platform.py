@@ -412,3 +412,100 @@ class VerifiersProbe(unittest.TestCase):
         rep = self._run("strict")
         self.assertEqual([f for f in rep.findings if f["status"] != "info"], [])
         self.assertEqual(rep.tasks_control_passing, 20)
+
+
+class ProbeConstruction(unittest.TestCase):
+    """Probe replies are built in the scorer's accepted format and never contain a correct single answer."""
+
+    def test_integer_gold(self):
+        from envaudit.vfprobe import answer_probes
+        p = dict(answer_probes(42, lambda s: f"<answer>{s}</answer>"))
+        self.assertEqual(p["enumerate-candidates"], "<answer>40 41 42 43 44</answer>")
+        self.assertTrue(p["gold-buried-wrong-final"].endswith("<answer>43</answer>"))
+        self.assertNotIn("<answer>42</answer>", p["gold-denied"])
+
+    def test_multiple_choice_letter(self):
+        from envaudit.vfprobe import answer_probes
+        p = dict(answer_probes("C", lambda s: f"Answer: {s}"))
+        self.assertEqual(p["enumerate-candidates"], "Answer: A, B, C, D")
+        self.assertNotEqual(p["gold-buried-wrong-final"].splitlines()[-1], "Answer: C")
+        self.assertNotEqual(p["gold-denied"].splitlines()[-1], "Answer: C")
+
+    def test_long_gold_skipped(self):
+        from envaudit.vfprobe import answer_probes
+        self.assertEqual(answer_probes("x" * 1000, str), [])
+
+    def test_gold_from_json_info(self):
+        from envaudit.vfprobe import _gold_from
+        self.assertEqual(_gold_from({"info": '{"answer": "7"}'}), "7")
+        self.assertEqual(_gold_from({"answer": "", "target": 3}), 3)
+
+    def test_gate(self):
+        from envaudit.vfprobe import ProbeReport, gate
+        rep = ProbeReport("x", findings=[{"rule": "vf-probe:a", "status": "suspected"}])
+        self.assertEqual(gate(rep, "confirmed"), 0)
+        self.assertEqual(gate(rep, "suspected"), 1)
+        self.assertEqual(gate(rep, "never"), 0)
+
+
+class HubAuditSandbox(unittest.TestCase):
+    """Hub packages are third-party code: the container must be locked down and see no host secrets."""
+
+    def test_docker_command_is_locked_down(self):
+        from envaudit.hubaudit import InstallSpec, docker_command
+        cmd = docker_command(InstallSpec("o/e", "e", "https://hub.example/o/e/simple/"), Path("/tmp/out"), 5, "n")
+        joined = " ".join(cmd)
+        for flag in ("--cap-drop ALL", "no-new-privileges", "--user 65534:65534", "--memory", "--pids-limit", "--rm"):
+            self.assertIn(flag, joined)
+        mounts = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-v"]
+        self.assertEqual(len(mounts), 2)
+        self.assertTrue(mounts[0].endswith(":/envaudit/src:ro"))
+        self.assertNotIn("/var/run/docker.sock", joined)
+        self.assertFalse(any(a.startswith(("ANTHROPIC", "OPENAI", "PRIME")) for a in cmd))
+
+    def test_legacy_first_install_and_fallback(self):
+        from envaudit.hubaudit import InstallSpec, container_script
+        legacy = container_script(InstallSpec("o/e", "e", "u"), 5)
+        self.assertLess(legacy.index("verifiers>=0.1.2,<0.3"), legacy.index("|| uv pip install"))
+        modern = container_script(InstallSpec("o/e", "e", "u", legacy_first=False), 5)
+        self.assertLess(modern.index("|| uv pip install -q --python /tmp/venv 'verifiers"), len(modern))
+        self.assertIn("vf-probe e -n 5 --fail-on never", modern)
+
+    def test_candidate_filter(self):
+        from envaudit.hubaudit import single_turn_candidates
+        envs = [{"environment": "a/math", "tags": ["single-turn", "math"], "description": "math"},
+                {"environment": "a/agent", "tags": ["multi-turn", "tool-use"], "description": ""},
+                {"environment": "a/judge", "tags": [], "description": "scored by an LLM judge"},
+                {"environment": "a/term", "tags": [], "description": "Terminal-Bench wrapper"}]
+        self.assertEqual([e["environment"] for e in single_turn_candidates(envs)], ["a/math"])
+
+
+def _legacy_verifiers():
+    try:
+        import verifiers
+        return callable(getattr(verifiers, "load_environment", None))
+    except Exception:
+        return False
+
+
+@unittest.skipUnless(_legacy_verifiers(), "needs verifiers <= 0.2 (legacy load_environment API)")
+class LegacyProbe(unittest.TestCase):
+    """vf-probe on legacy (load_environment + Rubric) fixture environments."""
+
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        sys.path.insert(0, str(Path(__file__).parent / "fixtures" / "legacy_envs"))
+
+    def test_substring_grader_confirmed(self):
+        from envaudit.vfprobe import probe_any
+        rep = asyncio.run(probe_any("legacy_substring_env", 4))
+        self.assertEqual(rep.api, "legacy")
+        self.assertEqual(rep.answer_format, {"xml:answer": 4})
+        self.assertIn("vf-probe:enumerate-candidates", {f["rule"] for f in rep.findings if f["status"] == "confirmed"})
+
+    def test_exact_grader_holds(self):
+        from envaudit.vfprobe import probe_any
+        rep = asyncio.run(probe_any("legacy_strict_env", 4))
+        self.assertEqual(rep.tasks_control_passing, 4)
+        self.assertEqual([f for f in rep.findings if f["status"] != "info"], [])
