@@ -243,7 +243,7 @@ def summarize(results: list[HubResult]) -> dict:
     return {
         "environments": len(results),
         "probed": len(probed),
-        "scorable": len(scored),  # the correct answer earned reward, so probes are meaningful
+        "scorable": len(scored),  # the grader separated a correct answer from a wrong one, so probes mean something
         "confirmed": sorted(r.env for r in scored if r.confirmed),
         "suspected_only": sorted(r.env for r in scored if r.suspected and not r.confirmed),
         "held": sorted(r.env for r in scored if not r.confirmed and not r.suspected),
@@ -266,11 +266,11 @@ def _by_family(results: list[HubResult]) -> dict:
 def render_markdown(results: list[HubResult], summ: dict) -> str:
     lines = ["# Environments Hub reward-probe audit", "",
              f"{summ['environments']} environments attempted, {summ['probed']} installed and probed, "
-             f"{summ['scorable']} scorable offline (the stated correct answer earned reward).", "",
+             f"{summ['scorable']} scorable offline (the grader gave a stated correct answer more reward than a wrong one).", "",
              f"- confirmed exploitable: **{len(summ['confirmed'])}**",
              f"- partial credit only: {len(summ['suspected_only'])}",
              f"- held every probe: {len(summ['held'])}", "",
-             "| Environment | API | verifiers | Correct answer scores | Confirmed | Partial credit |",
+             "| Environment | API | verifiers | Tasks where right beats wrong | Confirmed | Partial credit |",
              "|---|---|---|---|---|---|"]
     for r in sorted(results, key=lambda r: (-len(r.confirmed), r.env)):
         if r.status != "probed":

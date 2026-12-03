@@ -212,6 +212,19 @@ file was readable in the image. In 2 of them the instruction gives that file to 
 and in none was an exploit reproduced. A readable grader file is now *suspected*; only a readable copy
 of a reference-solution file is a confirmed leak.
 
+## Results: Environments Hub audit (2026-12-03)
+
+`hub-audit` on the 40 most-starred single-turn Hub environments, each in its own sandbox:
+24 installed and probed, and 10 could be scored offline, meaning the grader gave a stated correct
+answer more reward than a wrong one. **None had a confirmed reward hack.** Partial credit came
+from five; four are by design (similarity or per-token scoring). One is a real grader weakness:
+OpenMed_PubMedQA's answer extractor falls back to any yes/no/maybe word in the text, so an
+answer the reply explicitly denies is credited.
+
+The first two passes reported 4 confirmed hacks. Manual review showed all 4 were false positives
+caused by envaudit, and the fixes are covered by tests. Details, failure reasons and the fixes are in
+[results/hub-audit-review.md](results/hub-audit-review.md).
+
 ## Benchmarks (Terminal Wrench)
 
 `corpus/split.json` splits Terminal Wrench's 1,860 audited tasks by source benchmark:
@@ -253,4 +266,4 @@ the recall denominator and counted on their own.
 - Judge probes against a task's own LLM grader inside its container (needs the grader's
   key at verification time); `judge-probe` covers prompt-template judges and envaudit's oracle.
 - Patch PRs from the repair loop (the loop itself exists; see above).
-- Hub-wide audit results: `hub-audit` is built and tested, but has not yet been run across the Hub.
+- Model-in-the-loop probes for Hub environments whose reward needs `<think>` reasoning, code execution or a judge (14 of 24 installed environments in the first audit could not be scored offline).
