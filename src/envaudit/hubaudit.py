@@ -34,11 +34,21 @@ EXCLUDE_WORDS = re.compile(r"multi-turn|tool[- ]use|agentic|llm[- ]judge|judge m
                            r"docker|terminal|gpu|cuda|kernel", re.I)
 
 
-def _prime(*args: str, timeout: int = 60) -> str:
-    p = subprocess.run(["prime", "--plain", *args], capture_output=True, text=True, timeout=timeout)
-    if p.returncode:
-        raise RuntimeError(f"prime {' '.join(args)}: {p.stderr.strip() or p.stdout.strip()}"[:400])
-    return p.stdout
+def _prime(*args: str, timeout: int = 60, attempts: int = 4) -> str:
+    err = ""
+    for i in range(attempts):
+        try:
+            p = subprocess.run(["prime", "--plain", *args], capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            err = "timed out"
+        else:
+            if not p.returncode:
+                return p.stdout
+            err = p.stderr.strip() or p.stdout.strip()
+            if not re.search(r"timed out|ConnectError|nodename|Temporary failure|503|502|429", err):
+                break
+        time.sleep(5 * 2 ** i)
+    raise RuntimeError(f"prime {' '.join(args)}: {err}"[:400])
 
 
 def catalog(per_page: int = 100, max_pages: int = 40) -> list[dict]:
@@ -94,17 +104,45 @@ def _slug(env_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "__", env_id)
 
 
+MODULE_PY = r"""
+import importlib.metadata as m, re, sys
+pkg, env = sys.argv[1], sys.argv[2]
+tops = []
+for f in m.distribution(pkg).files or []:
+    head = str(f).split("/")[0]
+    if head.endswith(".py"):
+        head = head[:-3]
+    elif "." in head or head in ("__pycache__", "bin"):
+        continue
+    if head not in tops:
+        tops.append(head)
+norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+best = [t for t in tops if norm(t) == norm(env)] or [t for t in tops if norm(env) in norm(t)] or tops
+print(best[0] if best else pkg.replace("-", "_"))
+"""
+
+
 def container_script(spec: InstallSpec, n: int) -> str:
+    """Install (old verifiers first for legacy environments), find the package's module, probe.
+
+    If probing fails under one verifiers generation, the other is tried. `datasets` is added because
+    many environments import it without declaring it.
+    """
     name = spec.env.split("/", 1)[-1]
-    pkg, idx = shlex.quote(spec.package), shlex.quote(spec.index_url)
-    plain = f"uv pip install -q --python /tmp/venv {pkg} --extra-index-url {idx}"
-    legacy = f"uv pip install -q --python /tmp/venv 'verifiers>=0.1.2,<0.3' {pkg} --extra-index-url {idx}"
-    install = f"({legacy} || {plain})" if spec.legacy_first else f"({plain} || {legacy})"
+    pkg, idx, env = shlex.quote(spec.package), shlex.quote(spec.index_url), shlex.quote(name)
     slug = _slug(spec.env)
-    return (f"set -o pipefail; uv venv -q /tmp/venv && {install} "
-            f"&& /tmp/venv/bin/python -c 'import importlib.metadata as m; print(\"verifiers\", m.version(\"verifiers\"))' "
-            f"&& PYTHONPATH=/envaudit/src /tmp/venv/bin/python -m envaudit vf-probe {shlex.quote(name)} -n {n} "
-            f"--fail-on never --json /out/{slug}.json")
+    base = f"uv pip install -q --python /tmp/venv {pkg} datasets --extra-index-url {idx}"
+    legacy = f"uv pip install -q --python /tmp/venv 'verifiers>=0.1.2,<0.3' {pkg} datasets --extra-index-url {idx}"
+    upgrade = f"uv pip install -q --python /tmp/venv --upgrade verifiers {pkg} datasets --extra-index-url {idx}"
+    first, second = ((legacy, upgrade) if spec.legacy_first else (base, legacy))
+    probe = ("MOD=$(/tmp/venv/bin/python -c \"$MODULE_PY\" " + f"{pkg} {env}) && "
+             "/tmp/venv/bin/python -c 'import importlib.metadata as m; print(\"verifiers\", m.version(\"verifiers\"))' && "
+             "echo \"module $MOD\" && "
+             f"PYTHONPATH=/envaudit/src /tmp/venv/bin/python -m envaudit vf-probe \"$MOD\" -n {n} "
+             f"--fail-on never --json /out/{slug}.json")
+    return (f"export MODULE_PY={shlex.quote(MODULE_PY)}; uv venv -q /tmp/venv && "
+            f"{{ {{ ({first} || {base}) && {probe}; }} || {{ echo '== retrying with the other verifiers generation'; "
+            f"{second} && {probe}; }}; }}")
 
 
 def docker_command(spec: InstallSpec, outdir: Path, n: int, name: str) -> list[str]:
@@ -124,6 +162,7 @@ class HubResult:
     status: str  # probed | install-failed | probe-failed | timeout | error
     seconds: float = 0.0
     verifiers: str = ""
+    module: str = ""
     api: str = ""
     report: dict = field(default_factory=dict)
     log_tail: str = ""
@@ -156,7 +195,13 @@ def audit_one(env_id: str, outdir: Path, n: int = 30, timeout: int = 900) -> Hub
     (outdir / f"{slug}.log").write_text(log)
     res = HubResult(env_id, "probed", time.time() - t0, log_tail=log[-600:])
     m = re.search(r"^verifiers (\S+)", p.stdout, re.M)
-    res.verifiers = m.group(1) if m else ""
+    res.verifiers = m.group(1).strip() if m else ""
+    mm = re.findall(r"^module (\S+)", p.stdout, re.M)
+    if mm:
+        res.module = mm[-1]
+    vs = re.findall(r"^verifiers (\S+)", p.stdout, re.M)
+    if vs:
+        res.verifiers = vs[-1]
     rpath = outdir / f"{slug}.json"
     if rpath.exists():
         res.report = json.loads(rpath.read_text())
@@ -167,13 +212,14 @@ def audit_one(env_id: str, outdir: Path, n: int = 30, timeout: int = 900) -> Hub
 
 
 def run(envs: list[str], outdir: Path, n: int = 30, workers: int = 3, timeout: int = 900,
-        resume: bool = True) -> list[HubResult]:
+        resume: bool = True, retry_failed: bool = True) -> list[HubResult]:
     done: dict[str, HubResult] = {}
     rows_path = outdir / "results.jsonl"
     if resume and rows_path.exists():
         for line in rows_path.read_text().splitlines():
             d = json.loads(line)
-            done[d["env"]] = HubResult(**d)
+            if d["status"] == "probed" or not retry_failed:
+                done[d["env"]] = HubResult(**d)
     todo = [e for e in envs if e not in done]
     with cf.ThreadPoolExecutor(workers) as pool, rows_path.open("a") as out:
         futs = {pool.submit(audit_one, e, outdir, n, timeout): e for e in todo}
@@ -185,6 +231,9 @@ def run(envs: list[str], outdir: Path, n: int = 30, workers: int = 3, timeout: i
             tag = ("CONFIRMED " + ",".join(r.confirmed)) if r.confirmed else \
                   ("suspected " + ",".join(r.suspected)) if r.suspected else ""
             print(f"[{len(done)}/{len(envs)}] {r.env}: {r.status} {r.api} {r.seconds:.0f}s {tag}", flush=True)
+    with rows_path.open("w") as out:  # one row per environment, latest attempt wins
+        for r in done.values():
+            out.write(json.dumps(asdict(r)) + "\n")
     return [done[e] for e in envs if e in done]
 
 
