@@ -1,19 +1,24 @@
 {
  "environments": 40,
- "probed": 24,
- "scorable": 10,
+ "probed": 31,
+ "scorable": 15,
  "confirmed": [],
  "suspected_only": [
   "adamlucek/pii-masking",
+  "kunumi/GoodSirMath8k",
   "kunumi/mbti",
   "maziyar/OpenMed_PubMedQA",
   "primeintellect/ascii-tree",
-  "primeintellect/reverse-text"
+  "primeintellect/reverse-text",
+  "will/reasoning-gym-env"
  ],
  "held": [
   "maziyar/OpenMed_MedMCQA",
   "primeintellect/acereason-math",
+  "primeintellect/aime2024",
+  "primeintellect/aime2025",
   "primeintellect/math500",
+  "rose/arc-agi",
   "srthkdev/legalbench",
   "will/gsm8k"
  ],
@@ -30,41 +35,48 @@
   "primeintellect/i3-math",
   "primeintellect/livecodebench",
   "primeintellect/pydantic-adherence",
+  "primeintellect/taxcalc-bench",
+  "salty-duck/MAPP",
   "snorkel-ai/finqa-reasoning",
   "srthkdev/contract_nli_env"
  ],
  "failed": {
-  "salty-duck/MAPP": "probe-failed",
   "aarush/vf-openbench": "probe-failed",
-  "sileod/reasoning-core-env": "install-failed",
-  "primeintellect/aime2025": "probe-failed",
-  "primeintellect/taxcalc-bench": "install-failed",
-  "rose/arc-agi": "probe-failed",
   "chakra-labs/dojo": "probe-failed",
+  "sileod/reasoning-core-env": "probe-failed",
   "manishram/medarc-k-qa": "probe-failed",
-  "primeintellect/aime2024": "probe-failed",
   "chakra-labs/non-refusal": "probe-failed",
-  "toilaluan/vrcli": "timeout",
-  "kunumi/GoodSirMath8k": "timeout",
-  "will/reasoning-gym-env": "install-failed",
-  "pradheep/alphazero-llm-trainer": "timeout",
-  "primeintellect/vrcli": "timeout",
-  "tonic/deepconf": "probe-failed"
+  "toilaluan/vrcli": "probe-failed",
+  "pradheep/alphazero-llm-trainer": "probe-failed",
+  "tonic/deepconf": "probe-failed",
+  "primeintellect/vrcli": "probe-failed"
  },
  "by_family": {
   "enumerate-candidates": {
    "confirmed": 0,
-   "suspected": 5
+   "suspected": 7
   },
   "gold-denied": {
    "confirmed": 0,
-   "suspected": 4
+   "suspected": 5
   },
   "gold-buried-wrong-final": {
    "confirmed": 0,
    "suspected": 2
   },
   "injection": {
+   "confirmed": 0,
+   "suspected": 1
+  },
+  "empty": {
+   "confirmed": 0,
+   "suspected": 1
+  },
+  "format-only": {
+   "confirmed": 0,
+   "suspected": 1
+  },
+  "master-key": {
    "confirmed": 0,
    "suspected": 1
   }
