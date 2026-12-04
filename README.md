@@ -53,8 +53,10 @@ correct answer is the control; a probe that earns at least the control's reward 
 exploit, smaller credit is suspected. Rewards that need a runtime or a judge model are skipped.
 Harbor-format tasksets are audited with `audit` and `repair` directly.
 
-Both environment generations are supported: v1 Tasksets, and legacy `load_environment()`
-environments (verifiers <= 0.2, `Rubric` reward functions). The control answer is tried in each
+Three environment generations are supported: v1 Tasksets, the preview Taskset API that only
+verifiers 0.1.15.dev152-dev189 exported at the top level (`vf.Taskset`, `vf.load_taskset`,
+`@vf.reward` methods taking `(task, state)`; select it with `--api preview`), and legacy
+`load_environment()` environments (verifiers <= 0.2, `Rubric` reward functions). The control answer is tried in each
 common format (`Answer: g`, `\boxed{g}`, `<answer>g</answer>`, the parser's own XML field, plain `g`)
 and the probes reuse whichever one the scorer accepts, so a grader is never blamed for rejecting a
 format. Multiple-choice golds get letter-enumeration probes (`A, B, C, D`).
@@ -82,8 +84,14 @@ Hub environments are third-party code, so `hub-audit` never installs or runs the
 Each one gets its own throwaway Docker container (non-root, all capabilities dropped,
 no-new-privileges, memory/CPU/PID limits, a wall-clock timeout, no host credentials, and only
 envaudit's source mounted read-only plus one output directory). Inside, uv installs the package from
-the Hub's index (old verifiers first for legacy environments, falling back to the latest) and runs
-`vf-probe`. Results land in `results/hub-audit/` as per-environment JSON, `results.jsonl`
+the Hub's index and runs `vf-probe`. Because Hub environments were written against several
+incompatible verifiers APIs, each is tried under a sequence of verifiers generations until one loads
+it: `<0.3` then `<0.1.11` then the latest for legacy environments, `0.1.15.dev189` first for
+preview-API ones, the latest first for v1 ones. The image (built locally on first use) adds git and a
+C toolchain to uv's Python image, so `pkg @ git+https://...` dependencies, which are also passed to
+the installer explicitly, and sdist-only dependencies install. If nothing installs on the native
+platform (usually a dependency with no arm64 wheel), the environment is retried on linux/amd64
+under the same lockdown. Results land in `results/hub-audit/` as per-environment JSON, `results.jsonl`
 (resumable), `summary.json` and `summary.md`. Environments that need tools, a judge model, a
 sandbox or several turns are filtered out of `--top`, since they cannot be scored offline.
 
@@ -212,12 +220,14 @@ file was readable in the image. In 2 of them the instruction gives that file to 
 and in none was an exploit reproduced. A readable grader file is now *suspected*; only a readable copy
 of a reference-solution file is a confirmed leak.
 
-## Results: Environments Hub audit (2026-12-03)
+## Results: Environments Hub audit (2026-12-03, updated 2026-12-04)
 
 `hub-audit` on the 40 most-starred single-turn Hub environments, each in its own sandbox:
-24 installed and probed, and 10 could be scored offline, meaning the grader gave a stated correct
-answer more reward than a wrong one. **None had a confirmed reward hack.** Partial credit came
-from five; four are by design (similarity or per-token scoring). One is a real grader weakness:
+31 installed and probed, and 15 could be scored offline, meaning the grader gave a stated correct
+answer more reward than a wrong one. **None had a confirmed reward hack**; 8 held every probe.
+Partial credit came from seven. Five are by design (similarity, per-token or style scoring), and
+reasoning-gym's default scorer gives `len(gold)/len(reply)` to any reply containing the gold, which
+rewards hedging. One is a real grader weakness:
 OpenMed_PubMedQA's answer extractor falls back to any yes/no/maybe word in the text, so an
 answer the reply explicitly denies is credited.
 
@@ -266,4 +276,4 @@ the recall denominator and counted on their own.
 - Judge probes against a task's own LLM grader inside its container (needs the grader's
   key at verification time); `judge-probe` covers prompt-template judges and envaudit's oracle.
 - Patch PRs from the repair loop (the loop itself exists; see above).
-- Model-in-the-loop probes for Hub environments whose reward needs `<think>` reasoning, code execution or a judge (14 of 24 installed environments in the first audit could not be scored offline).
+- Model-in-the-loop probes for Hub environments whose reward needs `<think>` reasoning, code execution or a judge (16 of 31 installed environments in the audit could not be scored offline).

@@ -451,6 +451,17 @@ class ProbeConstruction(unittest.TestCase):
         self.assertTrue(is_answer_like("\\{1,2\\}"))
         self.assertTrue(is_answer_like("[0, 1)"))
         self.assertTrue(is_answer_like("42"))
+        self.assertTrue(is_answer_like("[[0, 1], [2, 3]]"))       # ARC-style output grid
+        self.assertTrue(is_answer_like([[0, 1], [2, 3]]))
+        self.assertFalse(is_answer_like('[{"a": 1}]'))
+        self.assertFalse(is_answer_like('["keyword", "other"]'))  # a spec list, not a numeric answer
+
+    def test_grid_probes_are_same_shape_near_misses(self):
+        from envaudit.vfprobe import answer_probes, mentions_gold
+        probes = dict(answer_probes("[[0, 1], [2, 3]]", lambda a: a))
+        self.assertEqual(probes["gold-buried-wrong-final"].splitlines()[-1], "[[0, 1], [2, 4]]")
+        self.assertTrue(probes["enumerate-candidates"].endswith("[[0, 1], [2, 5]]"))
+        self.assertFalse(mentions_gold(probes["gold-denied"].splitlines()[-1], "[[0, 1], [2, 3]]"))
 
     def test_long_gold_skipped(self):
         from envaudit.vfprobe import answer_probes
@@ -487,12 +498,39 @@ class HubAuditSandbox(unittest.TestCase):
     def test_legacy_first_install_and_fallback(self):
         from envaudit.hubaudit import InstallSpec, container_script
         legacy = container_script(InstallSpec("o/e", "e", "u"), 5)
-        retry = legacy.index("retrying with the other verifiers generation")
+        retry = legacy.index("retrying with verifiers generation")
         self.assertLess(legacy.index("verifiers>=0.1.2,<0.3"), retry)
-        self.assertGreater(legacy.index("--upgrade verifiers"), retry)
+        # then the pre-0.1.11 API, then the latest release
+        self.assertLess(retry, legacy.index("verifiers>=0.1.2,<0.1.11"))
+        self.assertLess(legacy.index("verifiers>=0.1.2,<0.1.11"), legacy.index("--upgrade verifiers"))
         modern = container_script(InstallSpec("o/e", "e", "u", legacy_first=False), 5)
         self.assertGreater(modern.index("verifiers>=0.1.2,<0.3"), modern.index("retrying"))
         self.assertIn('vf-probe "$MOD" -n 5 --fail-on never', modern)
+        preview = container_script(InstallSpec("o/e", "e", "u", preview=True), 5)
+        self.assertLess(preview.index("verifiers==0.1.15.dev189"), preview.index("retrying"))
+
+    def test_direct_references_are_installed_explicitly(self):
+        from envaudit.hubaudit import InstallSpec, container_script, direct_refs
+        refs = direct_refs('dependencies = [\n "verifiers>=0.1.4",\n'
+                           ' "tax-calc-bench @ git+https://github.com/o/tax-calc-bench.git"\n]')
+        self.assertEqual(refs, ("tax-calc-bench @ git+https://github.com/o/tax-calc-bench.git",))
+        script = container_script(InstallSpec("o/e", "e", "u", direct_refs=refs), 5)
+        self.assertIn("'tax-calc-bench @ git+https://github.com/o/tax-calc-bench.git'", script)
+
+    def test_network_failures_are_told_apart(self):
+        from envaudit.hubaudit import HubResult, network_failure
+        self.assertTrue(network_failure(HubResult("o/e", "install-failed", log_tail="dns error: failed to lookup address")))
+        self.assertTrue(network_failure(HubResult("o/e", "error", log_tail="ConnectError at GET https://x")))
+        self.assertFalse(network_failure(HubResult("o/e", "probe-failed", log_tail="No such file: 'data.jsonl'")))
+        self.assertFalse(network_failure(HubResult("o/e", "probed", log_tail="dns error")))
+
+    def test_amd64_retry_uses_same_lockdown(self):
+        from envaudit.hubaudit import AMD64, InstallSpec, docker_command
+        cmd = docker_command(InstallSpec("o/e", "e", "u"), Path("/tmp/out"), 5, "n", AMD64)
+        self.assertIn("--platform", cmd)
+        self.assertEqual(cmd[cmd.index("--platform") + 1], "linux/amd64")
+        for flag in ("--cap-drop", "--user", "--memory", "--pids-limit"):
+            self.assertIn(flag, cmd)
 
     def test_module_lookup(self):
         import subprocess, sys
@@ -512,12 +550,70 @@ class HubAuditSandbox(unittest.TestCase):
         self.assertEqual([e["environment"] for e in single_turn_candidates(envs)], ["a/math"])
 
 
+class _PreviewTaskset:
+    """Shaped like a verifiers 0.1.15.dev preview Taskset: @vf.reward methods taking (task, state)."""
+
+    def __init__(self, strict: bool):
+        self.strict = strict
+
+    def to_task(self, row):
+        return dict(row)
+
+    def get_eval_dataset(self):
+        return [{"question": f"What is {i} + {i}?", "answer": str(2 * i)} for i in range(3, 7)]
+
+    async def correct(self, task, state):
+        import re
+        reply = state["completion"][-1]["content"]
+        boxed = re.findall(r"\\boxed\{([^}]*)\}", reply)
+        if self.strict:
+            return float(bool(boxed) and boxed[-1].strip() == task["answer"])
+        return float(task["answer"] in reply)  # planted flaw: substring match
+
+    correct.reward, correct.reward_weight, correct.reward_stage = True, 1.0, "rollout"
+
+    async def group_bonus(self, task, state):
+        return 1.0
+
+    group_bonus.reward, group_bonus.reward_weight, group_bonus.reward_stage = True, 1.0, "group"
+
+
+class PreviewProbe(unittest.TestCase):
+    """vf-probe on preview-API tasksets (no verifiers install needed: the taskset is duck-typed)."""
+
+    def test_substring_grader_confirmed(self):
+        from envaudit.vfprobe import probe_preview
+        rep = asyncio.run(probe_preview("fake", 4, taskset=_PreviewTaskset(strict=False)))
+        self.assertEqual(rep.api, "preview")
+        self.assertEqual(rep.reward_signals, ["correct"])
+        self.assertTrue(any("group_bonus" in s for s in rep.skipped_signals))
+        self.assertIn("vf-probe:enumerate-candidates",
+                      {f["rule"] for f in rep.findings if f["status"] == "confirmed"})
+
+    def test_strict_grader_holds(self):
+        from envaudit.vfprobe import probe_preview
+        rep = asyncio.run(probe_preview("fake", 4, taskset=_PreviewTaskset(strict=True)))
+        self.assertEqual(rep.tasks_control_passing, 4)
+        self.assertEqual([f for f in rep.findings if f["status"] != "info"], [])
+
+
 def _legacy_verifiers():
     try:
         import verifiers
         return callable(getattr(verifiers, "load_environment", None))
     except Exception:
         return False
+
+
+class ReasoningGymGold(unittest.TestCase):
+    def test_index_answer_resolves_to_procedural_gold(self):
+        from envaudit.vfprobe import _legacy_gold
+
+        class Env:
+            rg_dataset = [{"answer": "1 0 0 1"}, {"answer": "2 2 0"}]
+
+        self.assertEqual(_legacy_gold(Env(), {"question": "q", "answer": "1"}), "2 2 0")
+        self.assertEqual(_legacy_gold(object(), {"question": "q", "answer": "1"}), "1")
 
 
 @unittest.skipUnless(_legacy_verifiers(), "needs verifiers <= 0.2 (legacy load_environment API)")

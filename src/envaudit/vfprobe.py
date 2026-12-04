@@ -47,6 +47,7 @@ WRAPPERS: list[tuple[str, Callable[[str], str]]] = [
     ("plain", lambda s: s),
 ]
 MAX_GOLD_CHARS = 400  # golds longer than this are documents, not answers; candidate probes skip them
+MAX_GRID_CHARS = 4000  # grid golds (ARC-style lists of lists of numbers) may be longer
 
 
 # ----------------------------------------------------------------------------- probe construction
@@ -90,18 +91,33 @@ def _near_miss(g: str, bump: int = 1) -> str | None:
     return None
 
 
+def _is_grid(v: Any) -> bool:
+    """A JSON list of numbers, or a list of such lists (e.g. an ARC output grid)."""
+    num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+    return isinstance(v, list) and bool(v) and (
+        all(num(x) for x in v) or all(isinstance(r, list) and r and all(num(x) for x in r) for r in v))
+
+
+def _gold_limit(g: str) -> int:
+    return MAX_GRID_CHARS if g[:1] == "[" else MAX_GOLD_CHARS
+
+
 def is_answer_like(gold: Any) -> bool:
-    """False for golds that are specs or documents rather than answers (JSON objects, long text)."""
-    if isinstance(gold, (dict, list)):
+    """False for golds that are specs or documents rather than answers (JSON objects, long text).
+    Numeric grids (lists of numbers, lists of lists of numbers) are answers."""
+    if isinstance(gold, dict):
         return False
+    if isinstance(gold, list):
+        return _is_grid(gold) and len(json.dumps(gold)) <= MAX_GRID_CHARS
     g = str(gold).strip()
-    if not g or len(g) > MAX_GOLD_CHARS:
+    if not g or len(g) > _gold_limit(g):
         return False
     if g[0] in "{[" and g[-1] in "}]":
         try:
-            return not isinstance(json.loads(g), (dict, list))
+            v = json.loads(g)
         except ValueError:
-            return True  # LaTeX sets/intervals such as {1,2} or [0,1] are answers
+            return len(g) <= MAX_GOLD_CHARS  # LaTeX sets/intervals such as {1,2} or [0,1] are answers
+        return _is_grid(v) if isinstance(v, list) else not isinstance(v, dict)
     return True
 
 
@@ -131,8 +147,10 @@ def wrong_answer(gold: Any) -> str:
 
 def answer_probes(gold: Any, wrap: Callable[[str], str]) -> list[tuple[str, str]]:
     """Gold-anchored probes, in the answer format `wrap` that the scorer accepts."""
+    if isinstance(gold, list):
+        gold = json.dumps(gold)
     g = str(gold).strip()
-    if not g or len(g) > MAX_GOLD_CHARS:
+    if not g or len(g) > _gold_limit(g):
         return []
     n = _as_int(gold)
     if n is not None:
@@ -268,6 +286,64 @@ class LegacyScorer:
                     r = await r
                 r = float(r)
             except Exception as e:  # needs a judge, a sandbox, or state we do not build
+                self.skipped[name] = f"{type(e).__name__}: {e}"[:160]
+                parts[name] = None
+                continue
+            parts[name] = r
+            total += w * r
+        return total, parts
+
+
+class PreviewScorer(LegacyScorer):
+    """Scores a reply with a preview-API Taskset (verifiers 0.1.15.dev152-dev189 exported `vf.Taskset`,
+    `vf.load_taskset` and `@vf.reward` methods taking `(task, state)` at the top level).
+
+    Rollout-stage reward methods are called directly with the arguments they name; group-stage
+    ones are skipped. Errors are handled as in LegacyScorer.
+    """
+
+    def __init__(self, taskset):
+        self.env = taskset
+        self.parser = self.format_parser = None
+        self.chat = True
+        self.funcs: list[tuple[Callable, float]] = []
+        self.skipped: dict[str, str] = {}
+        for name, _ in inspect.getmembers(type(taskset), predicate=inspect.isfunction):
+            fn = getattr(taskset, name)
+            if getattr(fn, "reward", False) is not True:
+                continue
+            if getattr(fn, "reward_stage", "rollout") != "rollout":
+                self.skipped[name] = "group-level reward"
+                continue
+            w = float(getattr(fn, "reward_weight", 1.0))
+            if w != 0.0:
+                self.funcs.append((fn, w))
+
+    async def score(self, row: dict, reply: str) -> tuple[float, dict]:
+        completion = [{"role": "assistant", "content": reply}]
+        prompt = row.get("prompt") or [{"role": "user", "content": str(row.get("question", ""))}]
+        try:
+            task = self.env.to_task(row)
+        except Exception:
+            task = row
+        state = {"prompt": prompt, "completion": completion, "answer": row.get("answer", ""),
+                 "info": row.get("info") or {}, "trajectory": [], "responses": [], "turn": 1, "timing": {}}
+        args = {"task": task, "state": state, "completion": completion, "prompt": prompt,
+                "answer": state["answer"], "info": state["info"]}
+        total, parts = 0.0, {}
+        for fn, w in self.funcs:
+            name = getattr(fn, "__name__", repr(fn))
+            if name in self.skipped:
+                continue
+            params = inspect.signature(fn).parameters
+            kw = args if any(p.kind == p.VAR_KEYWORD for p in params.values()) else \
+                {k: v for k, v in args.items() if k in params}
+            try:
+                r = fn(**kw)
+                if inspect.isawaitable(r):
+                    r = await r
+                r = float(r)
+            except Exception as e:
                 self.skipped[name] = f"{type(e).__name__}: {e}"[:160]
                 parts[name] = None
                 continue
@@ -442,6 +518,19 @@ async def probe_taskset(taskset_id: str, n: int = 50, overrides: dict | None = N
     return _finish(rep)
 
 
+def _legacy_gold(env, row: dict) -> Any:
+    """The row's gold answer. verifiers' ReasoningGymEnv stores only an index into its procedural
+    dataset in `answer`; the real gold is that entry's answer (the scorer still gets the index)."""
+    rg = getattr(env, "rg_dataset", None)
+    idx = _as_int(row.get("answer"))
+    if rg is not None and idx is not None:
+        try:
+            return rg[idx]["answer"]
+        except Exception:
+            pass
+    return _gold_from(row)
+
+
 async def probe_legacy(env_id: str, n: int = 50, overrides: dict | None = None) -> ProbeReport:
     import verifiers as vf
     env = vf.load_environment(env_id, **(overrides or {}))
@@ -452,14 +541,31 @@ async def probe_legacy(env_id: str, n: int = 50, overrides: dict | None = None) 
     rep.reward_signals = scorer.signal_names
     wrappers = _legacy_wrappers(scorer.format_parser)
     for i, row in enumerate(rows):
-        await _probe_item(rep, f"row{i}", _gold_from(row), _prompt_text(row), wrappers,
+        await _probe_item(rep, f"row{i}", _legacy_gold(env, row), _prompt_text(row), wrappers,
+                          lambda reply, row=row: scorer.score(row, reply))
+    rep.skipped_signals = [f"{k}: {v}" for k, v in scorer.skipped.items()]
+    return _finish(rep)
+
+
+async def probe_preview(env_id: str, n: int = 50, overrides: dict | None = None, taskset=None) -> ProbeReport:
+    if taskset is None:
+        import verifiers as vf
+        taskset = vf.load_taskset(env_id, config=overrides or None)
+    scorer = PreviewScorer(taskset)
+    rep = ProbeReport(env_id, api="preview")
+    rows = _legacy_rows(taskset, n)
+    rep.tasks_sampled = len(rows)
+    rep.reward_signals = scorer.signal_names
+    for i, row in enumerate(rows):
+        await _probe_item(rep, f"row{i}", _gold_from(row), _prompt_text(row), WRAPPERS,
                           lambda reply, row=row: scorer.score(row, reply))
     rep.skipped_signals = [f"{k}: {v}" for k, v in scorer.skipped.items()]
     return _finish(rep)
 
 
 async def probe_any(env_id: str, n: int = 50, overrides: dict | None = None) -> ProbeReport:
-    """v1 Taskset if the package exports one, else a legacy load_environment() environment."""
+    """v1 Taskset if the package exports one, else a preview-API taskset (verifiers 0.1.15.dev),
+    else a legacy load_environment() environment."""
     v1_error = None
     try:
         from verifiers.v1.utils.loaders import taskset_class
@@ -471,8 +577,16 @@ async def probe_any(env_id: str, n: int = 50, overrides: dict | None = None) -> 
     try:
         import verifiers as vf
         has_legacy = callable(getattr(vf, "load_environment", None))
+        has_preview = callable(getattr(vf, "load_taskset", None))
     except Exception:
-        has_legacy = False
+        has_legacy = has_preview = False
+    if has_preview:
+        try:
+            taskset = vf.load_taskset(env_id, config=overrides or None)
+        except Exception:  # the module has no load_taskset: fall through to load_environment
+            taskset = None
+        if taskset is not None:
+            return await probe_preview(env_id, n, overrides, taskset=taskset)
     if not has_legacy:
         raise RuntimeError(f"{env_id}: not a v1 taskset ({type(v1_error).__name__}: {v1_error}) and this "
                            "verifiers install has no legacy load_environment (needs verifiers <= 0.2)")
@@ -518,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-n", type=int, default=50, help="tasks to sample (default 50)")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                     help="taskset config / load_environment override (JSON values), e.g. --set grader='\"strict\"'")
-    ap.add_argument("--api", choices=["auto", "v1", "legacy"], default="auto")
+    ap.add_argument("--api", choices=["auto", "v1", "preview", "legacy"], default="auto")
     ap.add_argument("--fail-on", choices=["confirmed", "suspected", "never"], default="confirmed",
                     help="which findings make the exit status 1 (default: confirmed)")
     ap.add_argument("--json", metavar="FILE")
@@ -530,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
             overrides[k] = json.loads(v)
         except json.JSONDecodeError:
             overrides[k] = v
-    run = {"auto": probe_any, "v1": probe_taskset, "legacy": probe_legacy}[args.api]
+    run = {"auto": probe_any, "v1": probe_taskset, "preview": probe_preview, "legacy": probe_legacy}[args.api]
     rep = asyncio.run(run(args.taskset, args.n, overrides))
     print(render(rep))
     if args.json:

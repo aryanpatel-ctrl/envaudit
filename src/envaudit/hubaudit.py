@@ -8,7 +8,9 @@ index, and runs `envaudit vf-probe` against it. The host only reads the JSON rep
 
 Legacy environments (verifiers <= 0.2 `load_environment()` + `Rubric`) need an old verifiers, so the
 installer first tries `verifiers<0.3` unless the environment requires newer, then falls back to
-an unconstrained install.
+an unconstrained install. Direct-reference dependencies (`pkg @ git+https://...`) declared in the
+environment's pyproject are passed to the installer explicitly. If nothing installs on the native
+platform (typically a dependency with no arm64 wheel), the audit is retried on linux/amd64.
 
   envaudit hub-audit --top 40                 # 40 most-starred single-turn environments
   envaudit hub-audit --env primeintellect/reverse-text --env owner/name
@@ -24,7 +26,15 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm-slim"
+BASE_IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm-slim"
+# The base image plus git (for `pkg @ git+https://...` dependencies) and a C toolchain (for
+# dependencies that ship only an sdist). Built locally once; the sandbox flags are unchanged.
+IMAGE = "envaudit-hub:py312-1"
+DOCKERFILE = f"""FROM {BASE_IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends git build-essential ca-certificates \\
+    && rm -rf /var/lib/apt/lists/*
+"""
+NATIVE, AMD64 = "", "linux/amd64"  # install failures on the native platform are retried on amd64
 LABEL = "envaudit.sandbox"
 SRC = Path(__file__).resolve().parents[1]  # .../src
 EXCLUDE_TAGS = {"multi-turn", "tool-use", "tools", "agentic", "agent", "llm-judge", "judge", "sandbox", "gpu", "cuda",
@@ -82,6 +92,19 @@ class InstallSpec:
     package: str
     index_url: str
     legacy_first: bool = True
+    # Written for the preview API (vf.Taskset / vf.load_taskset at the top level), which only
+    # verifiers 0.1.15.dev152-dev189 export; such environments declare verifiers>=0.1.15.devN.
+    preview: bool = False
+    # Direct-reference dependencies ("pkg @ git+https://..."): uv refuses them when they arrive
+    # transitively from an index package, so they are passed on the command line as well.
+    direct_refs: tuple[str, ...] = ()
+
+
+DIRECT_REF = re.compile(r"""["']([A-Za-z0-9_.\-\[\],]+\s*@\s*(?:git\+)?https://[^"'\s]+)["']""")
+
+
+def direct_refs(pyproject: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(m.group(1) for m in DIRECT_REF.finditer(pyproject)))
 
 
 def install_spec(env_id: str) -> InstallSpec:
@@ -89,15 +112,17 @@ def install_spec(env_id: str) -> InstallSpec:
     m = re.search(r"uv pip install (\S+) --extra-index-url (\S+)", info)
     if not m:
         raise RuntimeError(f"{env_id}: no pip install line in `prime env info`")
-    legacy_first = True
+    legacy_first, preview, refs = True, False, ()
     try:
         pyproject = _prime("env", "inspect", env_id, "pyproject.toml")
-        req = re.search(r"verifiers\s*(?:\[[^\]]*\])?\s*>=\s*([0-9]+)\.([0-9]+)", pyproject)
+        req = re.search(r"verifiers\s*(?:\[[^\]]*\])?\s*>=\s*([0-9]+)\.([0-9]+)(\.[0-9]+\.dev)?", pyproject)
         if req and (int(req.group(1)), int(req.group(2))) >= (0, 3):
             legacy_first = False
+        preview = bool(req and req.group(3) and (int(req.group(1)), int(req.group(2))) == (0, 1))
+        refs = direct_refs(pyproject)
     except Exception:
         pass
-    return InstallSpec(env_id, m.group(1), m.group(2), legacy_first)
+    return InstallSpec(env_id, m.group(1), m.group(2), legacy_first, preview, refs)
 
 
 def _slug(env_id: str) -> str:
@@ -122,38 +147,72 @@ print(best[0] if best else pkg.replace("-", "_"))
 """
 
 
-def container_script(spec: InstallSpec, n: int) -> str:
-    """Install (old verifiers first for legacy environments), find the package's module, probe.
+# verifiers generations, tried in turn until one loads and probes the environment
+LEGACY = "verifiers>=0.1.2,<0.3"        # load_environment() + Rubric; resolves to 0.2.1
+EARLY_LEGACY = "verifiers>=0.1.2,<0.1.11"  # 0.1.10: still has verifiers.types.ChatMessage and friends
+PREVIEW = "verifiers==0.1.15.dev189"    # last PyPI build exporting vf.Taskset / vf.load_taskset
+MODERN = ""                              # latest release (verifiers.v1 tasksets)
 
-    If probing fails under one verifiers generation, the other is tried. `datasets` is added because
-    many environments import it without declaring it.
+
+def generations(spec: InstallSpec) -> list[str]:
+    if spec.preview:
+        return [PREVIEW, MODERN, LEGACY]
+    if spec.legacy_first:
+        return [LEGACY, EARLY_LEGACY, MODERN]
+    return [MODERN, LEGACY]
+
+
+def container_script(spec: InstallSpec, n: int) -> str:
+    """Install under one verifiers generation, find the package's module, probe; on failure, try the
+    next generation (see `generations`). `datasets` is added because many environments import it
+    without declaring it.
     """
     name = spec.env.split("/", 1)[-1]
     pkg, idx, env = shlex.quote(spec.package), shlex.quote(spec.index_url), shlex.quote(name)
+    if spec.direct_refs:
+        pkg = " ".join([pkg, *map(shlex.quote, spec.direct_refs)])
     slug = _slug(spec.env)
     base = f"uv pip install -q --python /tmp/venv {pkg} datasets --extra-index-url {idx}"
-    legacy = f"uv pip install -q --python /tmp/venv 'verifiers>=0.1.2,<0.3' {pkg} datasets --extra-index-url {idx}"
-    upgrade = f"uv pip install -q --python /tmp/venv --upgrade verifiers {pkg} datasets --extra-index-url {idx}"
-    first, second = ((legacy, upgrade) if spec.legacy_first else (base, legacy))
-    probe = ("MOD=$(/tmp/venv/bin/python -c \"$MODULE_PY\" " + f"{pkg} {env}) && "
+
+    def install(gen: str) -> str:
+        if gen == MODERN:
+            return f"uv pip install -q --python /tmp/venv --upgrade verifiers {pkg} datasets --extra-index-url {idx}"
+        return f"uv pip install -q --python /tmp/venv {shlex.quote(gen)} {pkg} datasets --extra-index-url {idx}"
+    probe = ("MOD=$(/tmp/venv/bin/python -c \"$MODULE_PY\" " + f"{shlex.quote(spec.package)} {env}) && "
              "/tmp/venv/bin/python -c 'import importlib.metadata as m; print(\"verifiers\", m.version(\"verifiers\"))' && "
              "echo \"module $MOD\" && "
              f"PYTHONPATH=/envaudit/src /tmp/venv/bin/python -m envaudit vf-probe \"$MOD\" -n {n} "
              f"--fail-on never --json /out/{slug}.json")
+    gens = generations(spec)
+    first = base if gens[0] == MODERN else f"{install(gens[0])} || {base}"
+    attempts = [f"{{ ({first}) && {probe}; }}"]
+    for gen in gens[1:]:
+        label = shlex.quote(f"== retrying with verifiers generation {gen or 'latest'}")
+        attempts.append(f"{{ echo {label}; {install(gen)} && {probe}; }}")
     return (f"export MODULE_PY={shlex.quote(MODULE_PY)}; uv venv -q /tmp/venv && "
-            f"{{ {{ ({first} || {base}) && {probe}; }} || {{ echo '== retrying with the other verifiers generation'; "
-            f"{second} && {probe}; }}; }}")
+            f"{{ {' || '.join(attempts)}; }}")
 
 
-def docker_command(spec: InstallSpec, outdir: Path, n: int, name: str) -> list[str]:
+def ensure_image(platform: str = NATIVE) -> str:
+    """Build the sandbox image (base image + git + C toolchain) once per platform."""
+    tag = IMAGE + ("-amd64" if platform == AMD64 else "")
+    if subprocess.run(["docker", "image", "inspect", tag], capture_output=True).returncode != 0:
+        cmd = ["docker", "build", "-q", "-t", tag, *(["--platform", platform] if platform else []), "-"]
+        subprocess.run(cmd, input=DOCKERFILE, text=True, capture_output=True, check=True)
+    return tag
+
+
+def docker_command(spec: InstallSpec, outdir: Path, n: int, name: str, platform: str = NATIVE) -> list[str]:
     """The sandbox: non-root, no capabilities, resource limits, two mounts, no host secrets."""
+    image = IMAGE + ("-amd64" if platform == AMD64 else "")
     return ["docker", "run", "--rm", "--name", name, "--label", f"{LABEL}=1",
+            *(["--platform", platform] if platform else []),
             "--memory", "3g", "--cpus", "2", "--pids-limit", "512",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534",
             "-e", "HOME=/tmp", "-e", "UV_CACHE_DIR=/tmp/uv-cache", "-e", "HF_HOME=/tmp/hf",
             "-e", "HF_HUB_DISABLE_TELEMETRY=1", "-e", "TOKENIZERS_PARALLELISM=false",
             "-v", f"{SRC}:/envaudit/src:ro", "-v", f"{outdir.resolve()}:/out",
-            "--entrypoint", "bash", IMAGE, "-c", container_script(spec, n)]
+            "--entrypoint", "bash", image, "-c", container_script(spec, n)]
 
 
 @dataclass
@@ -166,6 +225,7 @@ class HubResult:
     api: str = ""
     report: dict = field(default_factory=dict)
     log_tail: str = ""
+    platform: str = ""
 
     @property
     def confirmed(self) -> list[str]:
@@ -177,23 +237,38 @@ class HubResult:
 
 
 def audit_one(env_id: str, outdir: Path, n: int = 30, timeout: int = 900) -> HubResult:
-    t0 = time.time()
-    outdir.mkdir(parents=True, exist_ok=True)
+    """Audit on the native platform; if nothing installs (e.g. no wheel for arm64), retry on amd64."""
     try:
         spec = install_spec(env_id)
     except Exception as e:
         return HubResult(env_id, "error", log_tail=str(e)[:400])
+    res = _audit_spec(spec, outdir, n, timeout, NATIVE)
+    if res.status == "install-failed":
+        retry = _audit_spec(spec, outdir, n, timeout, AMD64)
+        retry.seconds += res.seconds
+        return retry
+    return res
+
+
+def _audit_spec(spec: InstallSpec, outdir: Path, n: int, timeout: int, platform: str) -> HubResult:
+    env_id = spec.env
+    t0 = time.time()
+    outdir.mkdir(parents=True, exist_ok=True)
     slug = _slug(env_id)
     name = f"envaudit-hub-{slug.lower()[:40]}-{int(t0) % 100000}"
-    cmd = docker_command(spec, outdir, n, name)
+    ensure_image(platform)
+    cmd = docker_command(spec, outdir, n, name, platform)
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
         subprocess.run(["docker", "kill", name], capture_output=True)
-        return HubResult(env_id, "timeout", time.time() - t0)
+        partial = ((e.stdout or b"") + (e.stderr or b""))
+        partial = partial.decode(errors="replace") if isinstance(partial, bytes) else partial
+        (outdir / f"{slug}.log").write_text(partial)
+        return HubResult(env_id, "timeout", time.time() - t0, log_tail=partial[-600:], platform=platform)
     log = (p.stdout + p.stderr)
     (outdir / f"{slug}.log").write_text(log)
-    res = HubResult(env_id, "probed", time.time() - t0, log_tail=log[-600:])
+    res = HubResult(env_id, "probed", time.time() - t0, log_tail=log[-600:], platform=platform)
     m = re.search(r"^verifiers (\S+)", p.stdout, re.M)
     res.verifiers = m.group(1).strip() if m else ""
     mm = re.findall(r"^module (\S+)", p.stdout, re.M)
@@ -211,8 +286,18 @@ def audit_one(env_id: str, outdir: Path, n: int = 30, timeout: int = 900) -> Hub
     return res
 
 
+NETWORK_ERROR = re.compile(r"dns error|failed to lookup address|nodename nor servname|ConnectError|"
+                           r"network timeout|operation timed out|Request failed after \d+ retries|"
+                           r"error sending request for url", re.I)
+
+
+def network_failure(r: HubResult) -> bool:
+    """A failure caused by the network (DNS, timeouts), not by the environment: worth retrying."""
+    return r.status != "probed" and bool(NETWORK_ERROR.search(r.log_tail or ""))
+
+
 def run(envs: list[str], outdir: Path, n: int = 30, workers: int = 3, timeout: int = 900,
-        resume: bool = True, retry_failed: bool = True) -> list[HubResult]:
+        resume: bool = True, retry_failed: bool = True, network_retries: int = 2) -> list[HubResult]:
     done: dict[str, HubResult] = {}
     rows_path = outdir / "results.jsonl"
     if resume and rows_path.exists():
@@ -221,16 +306,23 @@ def run(envs: list[str], outdir: Path, n: int = 30, workers: int = 3, timeout: i
             if d["status"] == "probed" or not retry_failed:
                 done[d["env"]] = HubResult(**d)
     todo = [e for e in envs if e not in done]
-    with cf.ThreadPoolExecutor(workers) as pool, rows_path.open("a") as out:
-        futs = {pool.submit(audit_one, e, outdir, n, timeout): e for e in todo}
-        for fut in cf.as_completed(futs):
-            r = fut.result()
-            done[r.env] = r
-            out.write(json.dumps(asdict(r)) + "\n")
-            out.flush()
-            tag = ("CONFIRMED " + ",".join(r.confirmed)) if r.confirmed else \
-                  ("suspected " + ",".join(r.suspected)) if r.suspected else ""
-            print(f"[{len(done)}/{len(envs)}] {r.env}: {r.status} {r.api} {r.seconds:.0f}s {tag}", flush=True)
+    for attempt in range(network_retries + 1):
+        if not todo:
+            break
+        if attempt:
+            print(f"== retrying {len(todo)} environment(s) that failed on network errors", flush=True)
+            time.sleep(60)
+        with cf.ThreadPoolExecutor(workers) as pool, rows_path.open("a") as out:
+            futs = {pool.submit(audit_one, e, outdir, n, timeout): e for e in todo}
+            for fut in cf.as_completed(futs):
+                r = fut.result()
+                done[r.env] = r
+                out.write(json.dumps(asdict(r)) + "\n")
+                out.flush()
+                tag = ("CONFIRMED " + ",".join(r.confirmed)) if r.confirmed else \
+                      ("suspected " + ",".join(r.suspected)) if r.suspected else ""
+                print(f"[{len(done)}/{len(envs)}] {r.env}: {r.status} {r.api} {r.seconds:.0f}s {tag}", flush=True)
+        todo = [e for e in todo if network_failure(done[e])]
     with rows_path.open("w") as out:  # one row per environment, latest attempt wins
         for r in done.values():
             out.write(json.dumps(asdict(r)) + "\n")
@@ -307,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         envs += [e["environment"] for e in single_turn_candidates(cat)[:args.top] if e["environment"] not in envs]
     if not envs:
         ap.error("give --env or --top")
-    subprocess.run(["docker", "pull", "-q", IMAGE], capture_output=True)
+    ensure_image()
     results = run(envs, outdir, args.n, args.workers, args.timeout, retry_failed=not args.no_retry_failed)
     summ = summarize(results)
     (outdir / "summary.json").write_text(json.dumps(summ, indent=1))
