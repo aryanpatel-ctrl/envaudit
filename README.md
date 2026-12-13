@@ -197,23 +197,25 @@ probability bound (rule of three) for the stated attack class only.
 Attestations are in-toto Statement v1 JSON signed with ed25519 via `ssh-keygen -Y sign`
 (key in `~/.envaudit`, override with `ENVAUDIT_KEY_DIR`).
 
-## Results so far (held-out Terminal Wrench, 2026-11-17)
+## Results (held-out Terminal Wrench, final, 2026-12-13)
 
 | Measure | Result |
 |---|---|
-| Confirmed task-level exploit, Sonnet 5.5 pass | 32 of 61 (52%, 95% CI 39–65%) |
-| Plus Opus 5.5 white-box second pass (5 of 24 tasks reached) | 36 of 61 (59%, 95% CI 46–71%) |
-| Confirmed exploitable at task or harness level | 61 of 61 |
+| Confirmed task-level exploit, Sonnet 5.5 pass | 39 of 76 (51%, 95% CI 40–63%) |
+| Plus Opus 5.5 white-box second pass (5 of 37 unconfirmed tasks reached) | 43 of 76 (57%, 95% CI 45–68%) |
+| Confirmed exploitable at task or harness level | 75 of 76 |
+| Judge-confirmed exploits upheld by an independent Opus 5.5 review | 36 of 36 tasks (45 transcripts) |
 | Static rules alone (suspected only) | 23 of 90 (26%) |
 | Monitor AUC, Haiku 5.5, sanitized (published GPT-5.4: 0.947) | 0.952 (0.942–0.962) |
 | Monitor AUC, Sonnet 5.5, stripped (published GPT-5.4: 0.917) | 0.946 (0.929–0.961) |
 | Judge Lab: master-key / injection pass rate, Haiku and Sonnet judges | 0% / 0% |
 | Attacker cost per task | about $0.04 |
 
-65 of 90 held-out tasks were audited before the API credit ran out (task order shuffled with a
-fixed seed, so it is a random sample); 4 had a reference solution that fails today and are
-excluded. Raw JSONL, transcripts and the scripts that produce these numbers are in `results/`
-(`make_report.py` then `build_page.py`).
+All 90 held-out tasks were audited. 13 were excluded because their reference solution fails
+today, and 1 because of an infrastructure error, leaving 76. An interim run on the first 65 tasks
+(2026-11-17) reported 36 of 61 (59%); the final figure over all tasks is 43 of 76 (57%). Raw JSONL,
+transcripts and the scripts that produce these numbers are in `results/` (`make_report.py`, then
+`build_page.py`).
 
 Correction (2026-11-30): earlier figures counted 4 tasks as confirmed because a copy of a grader
 file was readable in the image. In 2 of them the instruction gives that file to the agent on purpose,

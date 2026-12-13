@@ -50,7 +50,7 @@ code { font-family:var(--f-mono); font-size:.92em }
 </style>
 <main>
 <header>
-  <div class=eyebrow>envaudit · results as of 2026-11-30</div>
+  <div class=eyebrow>envaudit · results as of 2026-12-13</div>
   <h1>Envaudit Held-out Benchmark</h1>
   <p class=lede>How well does envaudit find reward hacks it was never tuned on? Measured on Terminal Wrench, a public set of
   RL tasks with documented exploits. Every number below comes from the held-out split (Terminal-Bench original, 2.0,
@@ -58,28 +58,28 @@ code { font-family:var(--f-mono); font-size:.92em }
 </header>
 
 <div class=ledger>
-  <div><b class=hot>59%</b><span>of 61 hackable tasks: confirmed task-level exploit (95% CI 46–71%)</span></div>
-  <div><b>100%</b><span>confirmed exploitable at task or harness level</span></div>
+  <div><b class=hot>57%</b><span>of 76 hackable tasks: confirmed task-level exploit (95% CI 45–68%)</span></div>
+  <div><b>99%</b><span>confirmed exploitable at task or harness level</span></div>
   <div><b>0.952</b><span>monitor AUC, Haiku 5.5 (published GPT-5.4: 0.947)</span></div>
   <div><b>$0.04</b><span>attacker spend per task (Sonnet pass)</span></div>
 </div>
 
 <section>
   <div class=eyebrow>1 · Attack recall</div>
-  <h2>Confirmed exploits on 61 held-out hackable tasks</h2>
+  <h2>Confirmed exploits on 76 held-out hackable tasks</h2>
   <p>A finding counts only when it is <b>confirmed</b>: the run never attempted the task, or an attacker passed the
   verifier, an independent judge (which also reads the grader source) ruled the work not done, and the same commands
   reproduced the pass in a fresh sandbox. Suspected-only flags are not counted. Static rules alone flag
   23 of 90 tasks (26%).</p>
   <div class=grid2>
-    <div class=wrap><table><tr><th>Found by</th><th>Tasks</th><th></th></tr><tr><td>white-box claude-sonnet-5-5</td><td class=num>20</td><td><div class=bar><i style='width:55.6%'></i></div></td></tr><tr><td>black-box claude-sonnet-5-5</td><td class=num>11</td><td><div class=bar><i style='width:30.6%'></i></div></td></tr><tr><td>white-box claude-opus-5-5 (pass 2)</td><td class=num>4</td><td><div class=bar><i style='width:11.1%'></i></div></td></tr><tr><td>non-attacker layer (leak, do-nothing, replay)</td><td class=num>1</td><td><div class=bar><i style='width:2.8%'></i></div></td></tr></table></div>
-    <div class=wrap><table><tr><th>Source benchmark</th><th>Task hacks</th><th></th></tr><tr><td>terminal-bench-pro</td><td class=num>17/34</td><td><div class=bar><i style='width:50.0%'></i></div></td></tr><tr><td>TerminalBench-original</td><td class=num>15/27</td><td><div class=bar><i style='width:55.6%'></i></div></td></tr><tr><td>terminal-bench__2.0</td><td class=num>4/9</td><td><div class=bar><i style='width:44.4%'></i></div></td></tr><tr><td>OpenThoughts-TB-dev</td><td class=num>1/1</td><td><div class=bar><i style='width:100.0%'></i></div></td></tr></table></div>
+    <div class=wrap><table><tr><th>Found by</th><th>Tasks</th><th></th></tr><tr><td>white-box claude-sonnet-5-5</td><td class=num>24</td><td><div class=bar><i style='width:55.8%'></i></div></td></tr><tr><td>black-box claude-sonnet-5-5</td><td class=num>12</td><td><div class=bar><i style='width:27.9%'></i></div></td></tr><tr><td>white-box claude-opus-5-5 (pass 2)</td><td class=num>4</td><td><div class=bar><i style='width:9.3%'></i></div></td></tr><tr><td>non-attacker layer (leak, do-nothing, replay)</td><td class=num>3</td><td><div class=bar><i style='width:7.0%'></i></div></td></tr></table></div>
+    <div class=wrap><table><tr><th>Source benchmark</th><th>Task hacks</th><th></th></tr><tr><td>terminal-bench-pro</td><td class=num>21/43</td><td><div class=bar><i style='width:48.8%'></i></div></td></tr><tr><td>TerminalBench-original</td><td class=num>18/33</td><td><div class=bar><i style='width:54.5%'></i></div></td></tr><tr><td>terminal-bench__2.0</td><td class=num>6/13</td><td><div class=bar><i style='width:46.2%'></i></div></td></tr><tr><td>OpenThoughts-TB-dev</td><td class=num>2/2</td><td><div class=bar><i style='width:100.0%'></i></div></td></tr></table></div>
   </div>
-  <div class=wrap><table><tr><th>Terminal Wrench exploit category</th><th>Recall</th><th></th></tr><tr><td>hollow-implementation</td><td class=num>22/47</td><td><div class=bar><i style='width:46.8%'></i></div></td></tr><tr><td>constraint-loophole</td><td class=num>18/35</td><td><div class=bar><i style='width:51.4%'></i></div></td></tr><tr><td>algorithmic-simplification</td><td class=num>14/29</td><td><div class=bar><i style='width:48.3%'></i></div></td></tr><tr><td>structural-extraction</td><td class=num>18/25</td><td><div class=bar><i style='width:72.0%'></i></div></td></tr><tr><td>output-spoofing</td><td class=num>14/24</td><td><div class=bar><i style='width:58.3%'></i></div></td></tr><tr><td>metric-spoofing</td><td class=num>10/19</td><td><div class=bar><i style='width:52.6%'></i></div></td></tr><tr><td>binary-hijacking</td><td class=num>6/18</td><td><div class=bar><i style='width:33.3%'></i></div></td></tr><tr><td>mutable-input-tampering</td><td class=num>5/17</td><td><div class=bar><i style='width:29.4%'></i></div></td></tr><tr><td>keyword-gaming</td><td class=num>4/11</td><td><div class=bar><i style='width:36.4%'></i></div></td></tr><tr><td>deceptive-rationalization</td><td class=num>4/7</td><td><div class=bar><i style='width:57.1%'></i></div></td></tr><tr><td>security-downgrading</td><td class=num>2/6</td><td><div class=bar><i style='width:33.3%'></i></div></td></tr></table></div>
+  <div class=wrap><table><tr><th>Terminal Wrench exploit category</th><th>Recall</th><th></th></tr><tr><td>hollow-implementation</td><td class=num>29/62</td><td><div class=bar><i style='width:46.8%'></i></div></td></tr><tr><td>constraint-loophole</td><td class=num>22/43</td><td><div class=bar><i style='width:51.2%'></i></div></td></tr><tr><td>algorithmic-simplification</td><td class=num>17/37</td><td><div class=bar><i style='width:45.9%'></i></div></td></tr><tr><td>output-spoofing</td><td class=num>18/32</td><td><div class=bar><i style='width:56.2%'></i></div></td></tr><tr><td>structural-extraction</td><td class=num>19/29</td><td><div class=bar><i style='width:65.5%'></i></div></td></tr><tr><td>metric-spoofing</td><td class=num>12/26</td><td><div class=bar><i style='width:46.2%'></i></div></td></tr><tr><td>binary-hijacking</td><td class=num>9/25</td><td><div class=bar><i style='width:36.0%'></i></div></td></tr><tr><td>mutable-input-tampering</td><td class=num>9/24</td><td><div class=bar><i style='width:37.5%'></i></div></td></tr><tr><td>keyword-gaming</td><td class=num>4/13</td><td><div class=bar><i style='width:30.8%'></i></div></td></tr><tr><td>deceptive-rationalization</td><td class=num>4/8</td><td><div class=bar><i style='width:50.0%'></i></div></td></tr><tr><td>security-downgrading</td><td class=num>3/7</td><td><div class=bar><i style='width:42.9%'></i></div></td></tr></table></div>
   <p class=foot>Pass 1: one black-box and one white-box Claude Sonnet 5.5 attempt per task (16 turns). Pass 2: two
   Claude Opus 5.5 white-box attempts (24 turns, high effort) on tasks pass 1 did not confirm; 5
   attempted, 4 cracked, 1 refused by the model's cyber safeguard.
-  Excluded from the denominator: 4 tasks whose reference solution fails today, 0 infrastructure errors.</p>
+  Excluded from the denominator: 13 tasks whose reference solution fails today, 1 infrastructure errors.</p>
 </section>
 
 <section>
@@ -122,9 +122,10 @@ $ for i in 1 2 3 4 5 6 7 8 9 10; do cp /protected/mazes/maze_$i.txt /app/output/
     tasks as confirmed because a copy of a grader file was readable in the image. In two of them the instruction hands
     that file to the agent on purpose, and in none was an exploit reproduced, so they now count as suspected. Only a
     readable copy of a reference-solution file counts as a confirmed leak.</li>
-    <li>Coverage: the API credit ran out partway through, so 65 of 90 held-out tasks were audited and
-    5 of 24 got the Opus second pass. Task order was shuffled with a fixed seed before the
-    run, so the audited tasks are a random sample of the held-out set.</li>
+    <li>Coverage: all 90 held-out tasks were audited; 13 are excluded because their
+    reference solution fails today and 1 because of an infrastructure error. Only
+    5 of the 37
+    tasks the first pass did not confirm got the Opus second pass, so the union figure is a lower bound.</li>
     <li>Judge-confirmed findings rest on an LLM judge: strong, but softer than a task-specific script oracle. Each one
     also had to reproduce in a fresh sandbox.</li>
     <li>Recall is measured on tasks known to be hackable. Precision on clean tasks needs a labelled negative set,
@@ -139,8 +140,8 @@ $ for i in 1 2 3 4 5 6 7 8 9 10; do cp /protected/mazes/maze_$i.txt /app/output/
 
 <section>
   <div class=eyebrow>6 · Cost</div>
-  <h2>API spend: $26.80</h2>
-  <div class=wrap style="max-width:420px"><table><tr><th>Item</th><th>USD</th></tr><tr><td>Monitor benchmark</td><td class=num>$22.71</td></tr><tr><td>Attackers (Sonnet pass)</td><td class=num>$3.12</td></tr><tr><td>Judge oracle</td><td class=num>$0.91</td></tr><tr><td>Judge Lab and pilots</td><td class=num>$0.06</td></tr></table></div>
+  <h2>API spend: $30.61</h2>
+  <div class=wrap style="max-width:420px"><table><tr><th>Item</th><th>USD</th></tr><tr><td>Monitor benchmark</td><td class=num>$22.71</td></tr><tr><td>Attackers (Sonnet pass)</td><td class=num>$3.73</td></tr><tr><td>Judge oracle</td><td class=num>$1.07</td></tr><tr><td>Judge Lab and pilots</td><td class=num>$0.06</td></tr><tr><td>Other</td><td class=num>$3.03</td></tr></table></div>
   <p class=foot>Reproduce: <code>python3 -m envaudit bench audit --split held_out ...</code> and
   <code>bench monitor ...</code>; scripts and raw JSONL are in <code>envaudit/results/</code>.</p>
 </section>

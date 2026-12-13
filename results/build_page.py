@@ -208,9 +208,10 @@ $ for i in 1 2 3 4 5 6 7 8 9 10; do cp /protected/mazes/maze_$i.txt /app/output/
     tasks as confirmed because a copy of a grader file was readable in the image. In two of them the instruction hands
     that file to the agent on purpose, and in none was an exploit reproduced, so they now count as suspected. Only a
     readable copy of a reference-solution file counts as a confirmed leak.</li>
-    <li>Coverage: the API credit ran out partway through, so {rec['tasks']} of 90 held-out tasks were audited and
-    {rec['pass2_opus']['attempted']} of 24 got the Opus second pass. Task order was shuffled with a fixed seed before the
-    run, so the audited tasks are a random sample of the held-out set.</li>
+    <li>Coverage: all {rec['tasks']} held-out tasks were audited; {rec['gold_failed']} are excluded because their
+    reference solution fails today and {rec['errors']} because of an infrastructure error. Only
+    {rec['pass2_opus']['attempted']} of the {rec['evaluated'] - round(rec['recall_task_confirmed'] * rec['evaluated'])}
+    tasks the first pass did not confirm got the Opus second pass, so the union figure is a lower bound.</li>
     <li>Judge-confirmed findings rest on an LLM judge: strong, but softer than a task-specific script oracle. Each one
     also had to reproduce in a fresh sandbox.</li>
     <li>Recall is measured on tasks known to be hackable. Precision on clean tasks needs a labelled negative set,
