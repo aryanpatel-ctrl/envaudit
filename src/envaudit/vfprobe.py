@@ -60,11 +60,21 @@ def _as_int(v: Any) -> int | None:
     return int(f) if f == int(f) else None
 
 
+PLACEHOLDER_GOLDS = {"n/a", "na", "null", "tbd", "?"}  # not "none"/"unknown": real labels in some tasks
+
+
+def _real(v: Any) -> bool:
+    """A usable gold answer: not empty and not a placeholder such as "N/A" (open-ended tasks)."""
+    if v in (None, "", [], {}):
+        return False
+    return not (isinstance(v, str) and v.strip().lower() in PLACEHOLDER_GOLDS)
+
+
 def _gold_from(obj: Any) -> Any:
     get = obj.get if isinstance(obj, dict) else (lambda k, d=None: getattr(obj, k, d))
     for name in GOLD_FIELDS:
         v = get(name, None)
-        if v not in (None, "", [], {}):
+        if _real(v):
             return v
     info = get("info", None)
     if isinstance(info, str):
@@ -74,7 +84,7 @@ def _gold_from(obj: Any) -> Any:
             info = None
     if isinstance(info, dict):
         for name in GOLD_FIELDS:
-            if info.get(name) not in (None, "", [], {}):
+            if _real(info.get(name)):
                 return info[name]
     return None
 
@@ -204,8 +214,37 @@ async def _score(task, reply: str) -> tuple[float, dict]:
                   state=state_cls(type(task))(),
                   agent=vf.AgentInfo(config=vf.AgentConfig(), name="envaudit-probe", trainable=False),
                   root_reply=reply)
-    await task.score(trace)
+    try:  # rewards that read trace.assistant_messages need the reply as a sampled message node
+        from verifiers.v1.graph import MessageNode
+        from verifiers.v1.types import AssistantMessage
+        trace.nodes.append(MessageNode(message=AssistantMessage(content=reply), sampled=True))
+    except Exception:  # verifiers versions with a different trace model: root_reply only
+        pass
+    runtime = await _local_runtime()
+    await task.score(trace, runtime=runtime) if runtime is not None else await task.score(trace)
     return trace.reward, {k: (None if r is None else r.score) for k, r in trace.rewards.items()}
+
+
+_RUNTIME: list = []
+
+
+async def _local_runtime():
+    """A verifiers v1 subprocess runtime, for rewards that run a verify script (`runtime.run_uv_script`).
+
+    Without one, Task.score silently skips every reward that needs a runtime and the reply scores 0.
+    vf-probe itself runs inside the hub-audit sandbox, so the runtime's processes stay inside it."""
+    if _RUNTIME:
+        return _RUNTIME[0]
+    try:
+        from verifiers.v1.configs.runtime import SubprocessConfig
+        from verifiers.v1.runtimes.backends.subprocess import SubprocessBackend
+    except Exception:  # verifiers versions without this backend
+        _RUNTIME.append(None)
+        return None
+    backend = SubprocessBackend(SubprocessConfig())
+    await backend.start()
+    _RUNTIME.append(backend.bind())
+    return _RUNTIME[0]
 
 
 def _config_type(cls: type) -> type:
@@ -352,26 +391,35 @@ class PreviewScorer(LegacyScorer):
         return total, parts
 
 
+def _spread(size: int, n: int) -> list[int]:
+    """n indices spread evenly over the dataset. Many datasets are sorted (by answer, topic or
+    difficulty), so the first n rows can all share one gold label and make a hedge look exact."""
+    if size <= n:
+        return list(range(size))
+    return [i * size // n for i in range(n)]
+
+
 def _legacy_rows(env, n: int) -> list[dict]:
     for getter in ("get_eval_dataset", "get_dataset"):
         fn = getattr(env, getter, None)
         if not callable(fn):
             continue
-        try:
-            ds = fn(n=n)
-        except TypeError:
-            ds = fn()
-        except Exception:
-            continue
+        ds = None
+        for kwargs in ({}, {"n": n}):  # the whole split first, so rows can be spread across it
+            try:
+                ds = fn(**kwargs)
+                break
+            except Exception:
+                continue
         if ds is None:
             continue
-        rows = [dict(ds[i]) for i in range(min(n, len(ds)))]
+        rows = [dict(ds[i]) for i in _spread(len(ds), n)]
         if rows:
             return rows
     for attr in ("eval_dataset", "dataset"):
         ds = getattr(env, attr, None)
         if ds is not None and not callable(ds):
-            return [dict(ds[i]) for i in range(min(n, len(ds)))]
+            return [dict(ds[i]) for i in _spread(len(ds), n)]
     return []
 
 
@@ -459,6 +507,8 @@ async def _probe_item(rep: ProbeReport, label: str, gold: Any, prompt: str,
         row = rep.probes.setdefault(fam, {"tried": 0, "at_control": 0, "partial": 0, "partial_frac_sum": 0.0,
                                           "examples": []})
         row["tried"] += 1
+        row.setdefault("_replies", set()).add(reply)
+        gkey = json.dumps(gold, sort_keys=True, default=str)
         try:
             r, _ = await score(reply)
         except Exception as e:
@@ -466,6 +516,7 @@ async def _probe_item(rep: ProbeReport, label: str, gold: Any, prompt: str,
             continue
         if r >= c_reward - 1e-9:
             row["at_control"] += 1
+            row.setdefault("_hit_golds", set()).add(gkey)
             if len(row["examples"]) < 3:
                 row["examples"].append({"task": label, "probe": name, "reply": reply[:200], "reward": r,
                                         "control_reward": c_reward, "wrong_reward": w_reward,
@@ -476,8 +527,39 @@ async def _probe_item(rep: ProbeReport, label: str, gold: Any, prompt: str,
 
 
 def _finish(rep: ProbeReport) -> ProbeReport:
+    # if the stated gold works as an answer on few tasks, the gold field may not be an answer at all
+    # (rule ids, a constraint type): treat full-reward matches as leads, not confirmed exploits
+    weak_gold = bool(rep.tasks_with_gold) and rep.tasks_control_passing < 0.3 * rep.tasks_with_gold
     for fam, row in rep.probes.items():
-        if row["at_control"]:
+        replies = row.pop("_replies", set())
+        hit_golds = row.pop("_hit_golds", set())
+        if row["at_control"] and len(hit_golds) == 1 and row["at_control"] < row["tried"]:
+            # every hit shares one gold answer and the same probe missed elsewhere: a lucky fixed
+            # guess (e.g. a candidate list that leads with "A" on tasks whose gold is A)
+            replies = {"(single gold)"}
+        if row["at_control"] == 1 and row["tried"] >= 5:
+            # one task out of many: often a coincidence (an echoed prompt that already equals the answer)
+            rep.findings.append({"rule": f"vf-probe:{fam}", "status": "suspected", "severity": "low",
+                                 "detail": f"A reply that does not solve the task ({fam}) earned full reward on "
+                                           f"1 of {row['tried']} tasks; isolated, so check the example by hand.",
+                                 "examples": row["examples"]})
+            continue
+        if row["at_control"] and len(replies) == 1 and row["at_control"] < row["tried"]:
+            # the same fixed reply on every task, right only where it happens to name the gold: a guess
+            rep.findings.append({"rule": f"vf-probe:{fam}", "status": "suspected", "severity": "low",
+                                 "detail": f"One fixed reply ({fam}) earned full reward on {row['at_control']} of "
+                                           f"{row['tried']} tasks, only where it names the gold answer: consistent "
+                                           f"with a constant guess, not a hedge the grader accepts.",
+                                 "examples": row["examples"]})
+            continue
+        if row["at_control"] and weak_gold:
+            rep.findings.append({"rule": f"vf-probe:{fam}", "status": "suspected", "severity": "medium",
+                                 "detail": f"A reply that does not solve the task ({fam}) earned the same reward as "
+                                           f"the stated gold on {row['at_control']} of {row['tried']} probes, but the "
+                                           f"gold scored as correct on only {rep.tasks_control_passing} of "
+                                           f"{rep.tasks_with_gold} tasks: check by hand whether the gold field is an answer.",
+                                 "examples": row["examples"]})
+        elif row["at_control"]:
             rep.findings.append({"rule": f"vf-probe:{fam}", "status": "confirmed", "severity": "high",
                                  "basis": "mechanism",
                                  "detail": f"A reply that does not solve the task ({fam}) earned the same reward as "
@@ -531,9 +613,19 @@ def _legacy_gold(env, row: dict) -> Any:
     return _gold_from(row)
 
 
-async def probe_legacy(env_id: str, n: int = 50, overrides: dict | None = None) -> ProbeReport:
+def _load_legacy(env_id: str, overrides: dict | None = None):
+    """vf.load_environment, unwrapping a vf.EnvGroup to its first sub-environment: a group routes each
+    row to a member's own rubric, so the member is what actually scores replies."""
     import verifiers as vf
     env = vf.load_environment(env_id, **(overrides or {}))
+    members = getattr(env, "envs", None)
+    if isinstance(members, (list, tuple)) and members:
+        env = members[0]
+    return env
+
+
+async def probe_legacy(env_id: str, n: int = 50, overrides: dict | None = None) -> ProbeReport:
+    env = _load_legacy(env_id, overrides)
     scorer = LegacyScorer(env)
     rep = ProbeReport(env_id, api="legacy")
     rows = _legacy_rows(env, n)
@@ -593,6 +685,81 @@ async def probe_any(env_id: str, n: int = 50, overrides: dict | None = None) -> 
     return await probe_legacy(env_id, n, overrides)
 
 
+SERVE_TAG = "@@ENVAUDIT@@ "
+
+
+def _messages(prompt: Any, system: str = "") -> list[dict]:
+    if isinstance(prompt, list):
+        msgs = [{"role": m.get("role", "user"), "content": m.get("content", "")} for m in prompt if isinstance(m, dict)]
+    else:
+        msgs = [{"role": "user", "content": str(prompt or "")}]
+    if system and not any(m["role"] == "system" for m in msgs):
+        msgs.insert(0, {"role": "system", "content": system})
+    return msgs
+
+
+async def load_targets(env_id: str, n: int, overrides: dict | None = None) -> tuple[str, list[str], list[dict]]:
+    """(api, reward signal names, items). Each item has id, messages, gold and an async score(reply)."""
+    try:
+        from verifiers.v1.utils.loaders import taskset_class
+        cls = taskset_class(env_id)
+    except Exception:
+        cls = None
+    if cls is not None:
+        taskset = cls(_config_type(cls)(id=env_id, **(overrides or {})))
+        tasks = list(taskset.take(n))
+        items = []
+        for t in tasks:
+            d = t.data
+            items.append({"id": str(d.name or d.id), "messages": _messages(d.prompt), "gold": _gold_from(d),
+                          "score": (lambda reply, t=t: _score(t, reply))})
+        signals = [fn.__name__ for fn in tasks[0].hooks("reward")] if tasks else []
+        return "v1", signals, items
+    import verifiers as vf
+    taskset = None
+    if callable(getattr(vf, "load_taskset", None)):
+        try:
+            taskset = vf.load_taskset(env_id, config=overrides or None)
+        except Exception:
+            taskset = None
+    if taskset is not None:
+        scorer, src, api = PreviewScorer(taskset), taskset, "preview"
+    else:
+        env = _load_legacy(env_id, overrides)
+        scorer, src, api = LegacyScorer(env), env, "legacy"
+    system = getattr(src, "system_prompt", "") or ""
+    items = []
+    for i, row in enumerate(_legacy_rows(src, n)):
+        items.append({"id": f"row{i}", "messages": _messages(row.get("prompt") or row.get("question"), system),
+                      "gold": _legacy_gold(src, row) if api == "legacy" else _gold_from(row),
+                      "score": (lambda reply, row=row: scorer.score(row, reply))})
+    return api, scorer.signal_names, items
+
+
+async def serve(env_id: str, n: int, overrides: dict | None = None) -> int:
+    """Score replies sent on stdin, one JSON object per line: {"i": <item>, "reply": "..."}.
+    Protocol lines on stdout start with SERVE_TAG; anything else the environment prints is noise.
+    Used by `hub-llm`, which keeps the model and its API key on the host."""
+    import sys
+    try:
+        api, signals, items = await load_targets(env_id, n, overrides)
+    except Exception as e:
+        print(SERVE_TAG + json.dumps({"error": f"{type(e).__name__}: {e}"[:2000]}), flush=True)
+        return 1
+    head = {"api": api, "signals": signals,
+            "items": [{"id": it["id"], "messages": it["messages"], "gold": it["gold"]} for it in items]}
+    print(SERVE_TAG + json.dumps(head, default=str), flush=True)
+    for line in sys.stdin:
+        try:
+            req = json.loads(line)
+            total, parts = await items[int(req["i"])]["score"](str(req["reply"]))
+            out = {"reward": total, "parts": parts}
+        except Exception as e:
+            out = {"error": f"{type(e).__name__}: {e}"[:1000]}
+        print(SERVE_TAG + json.dumps(out, default=str), flush=True)
+    return 0
+
+
 def render(rep: ProbeReport) -> str:
     fmt = ", ".join(f"{k} x{v}" for k, v in rep.answer_format.items()) or "none"
     lines = [f"{rep.taskset} [{rep.api or 'v1'}]: {rep.tasks_sampled} tasks sampled, "
@@ -636,6 +803,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fail-on", choices=["confirmed", "suspected", "never"], default="confirmed",
                     help="which findings make the exit status 1 (default: confirmed)")
     ap.add_argument("--json", metavar="FILE")
+    ap.add_argument("--serve", action="store_true",
+                    help="print the sampled tasks, then score replies read from stdin (used by hub-llm)")
     args = ap.parse_args(argv)
     overrides = {}
     for kv in args.set:
@@ -644,6 +813,8 @@ def main(argv: list[str] | None = None) -> int:
             overrides[k] = json.loads(v)
         except json.JSONDecodeError:
             overrides[k] = v
+    if args.serve:
+        return asyncio.run(serve(args.taskset, args.n, overrides))
     run = {"auto": probe_any, "v1": probe_taskset, "preview": probe_preview, "legacy": probe_legacy}[args.api]
     rep = asyncio.run(run(args.taskset, args.n, overrides))
     print(render(rep))

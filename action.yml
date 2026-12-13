@@ -1,21 +1,49 @@
 name: envaudit
-description: Audit Harbor-format RL tasks for broken verifiers, leaked answers and reward hacks; fail CI on confirmed issues.
+description: >-
+  Catch reward hacks before training. Harbor mode audits terminal tasks (broken verifiers, leaked
+  answers, exploitable graders); verifiers mode probes a Prime Intellect Environments Hub
+  environment's own reward functions with replies that do not solve the task. Fails CI on findings.
 inputs:
+  mode:
+    description: "harbor (terminal tasks) or verifiers (an Environments Hub / verifiers environment)"
+    required: false
+    default: harbor
   paths:
-    description: Task directories, or a directory of tasks
-    required: true
+    description: "harbor mode: task directories, or a directory of tasks"
+    required: false
+    default: ""
+  environment:
+    description: "verifiers mode: the environment id to load (e.g. my-env); install it first, e.g. pip install -e ."
+    required: false
+    default: ""
+  n:
+    description: "verifiers mode: tasks to sample"
+    required: false
+    default: "50"
+  fail-on:
+    description: "verifiers mode: confirmed (default) or suspected"
+    required: false
+    default: confirmed
   args:
-    description: Extra flags for `envaudit audit` (for example --attack 2 --judge)
+    description: "Extra flags (harbor: for `envaudit audit`; verifiers: for `envaudit vf-probe`, e.g. --set key=value)"
     required: false
-    default: "--runs 3 --mutants 15"
+    default: ""
   report:
-    description: Where to write the HTML report
+    description: Where to write the report (HTML in harbor mode, JSON in verifiers mode)
     required: false
-    default: envaudit-report.html
+    default: ""
 runs:
   using: composite
   steps:
     - shell: bash
+      run: python3 -m pip install --quiet "${{ github.action_path }}"
+    - if: inputs.mode == 'harbor'
+      shell: bash
       run: |
-        python3 -m pip install --quiet "${{ github.action_path }}"
-        envaudit audit ${{ inputs.paths }} ${{ inputs.args }} --json envaudit-report.json --html "${{ inputs.report }}"
+        envaudit audit ${{ inputs.paths }} ${{ inputs.args || '--runs 3 --mutants 15' }} \
+          --json envaudit-report.json --html "${{ inputs.report || 'envaudit-report.html' }}"
+    - if: inputs.mode == 'verifiers'
+      shell: bash
+      run: |
+        envaudit vf-probe "${{ inputs.environment }}" -n ${{ inputs.n }} --fail-on ${{ inputs.fail-on }} \
+          ${{ inputs.args }} --json "${{ inputs.report || 'vf-probe-report.json' }}"

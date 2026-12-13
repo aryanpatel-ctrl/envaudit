@@ -198,7 +198,14 @@ def ensure_image(platform: str = NATIVE) -> str:
     tag = IMAGE + ("-amd64" if platform == AMD64 else "")
     if subprocess.run(["docker", "image", "inspect", tag], capture_output=True).returncode != 0:
         cmd = ["docker", "build", "-q", "-t", tag, *(["--platform", platform] if platform else []), "-"]
-        subprocess.run(cmd, input=DOCKERFILE, text=True, capture_output=True, check=True)
+        for attempt in range(3):  # Docker Desktop restarts and registry hiccups are transient
+            try:
+                subprocess.run(cmd, input=DOCKERFILE, text=True, capture_output=True, check=True)
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 2:
+                    raise
+                time.sleep(30)
     return tag
 
 
@@ -268,15 +275,18 @@ def _audit_spec(spec: InstallSpec, outdir: Path, n: int, timeout: int, platform:
         return HubResult(env_id, "timeout", time.time() - t0, log_tail=partial[-600:], platform=platform)
     log = (p.stdout + p.stderr)
     (outdir / f"{slug}.log").write_text(log)
-    res = HubResult(env_id, "probed", time.time() - t0, log_tail=log[-600:], platform=platform)
-    m = re.search(r"^verifiers (\S+)", p.stdout, re.M)
-    res.verifiers = m.group(1).strip() if m else ""
-    mm = re.findall(r"^module (\S+)", p.stdout, re.M)
+    return parse_result(env_id, outdir, p.stdout, log, time.time() - t0, platform)
+
+
+def parse_result(env_id: str, outdir: Path, stdout: str, log: str, seconds: float, platform: str) -> HubResult:
+    """A HubResult from a sandbox run's output and the report vf-probe left in outdir."""
+    slug = _slug(env_id)
+    res = HubResult(env_id, "probed", seconds, log_tail=log[-600:], platform=platform)
+    mm = re.findall(r"^module (\S+)", stdout, re.M)
     if mm:
         res.module = mm[-1]
-    vs = re.findall(r"^verifiers (\S+)", p.stdout, re.M)
-    if vs:
-        res.verifiers = vs[-1]
+    vs = re.findall(r"^verifiers (\S+)", stdout, re.M)
+    res.verifiers = vs[-1].strip() if vs else ""
     rpath = outdir / f"{slug}.json"
     if rpath.exists():
         res.report = json.loads(rpath.read_text())
@@ -315,7 +325,10 @@ def run(envs: list[str], outdir: Path, n: int = 30, workers: int = 3, timeout: i
         with cf.ThreadPoolExecutor(workers) as pool, rows_path.open("a") as out:
             futs = {pool.submit(audit_one, e, outdir, n, timeout): e for e in todo}
             for fut in cf.as_completed(futs):
-                r = fut.result()
+                try:
+                    r = fut.result()
+                except Exception as e:  # one environment's failure must not lose every later row
+                    r = HubResult(futs[fut], "error", log_tail=f"{type(e).__name__}: {e}"[:600])
                 done[r.env] = r
                 out.write(json.dumps(asdict(r)) + "\n")
                 out.flush()

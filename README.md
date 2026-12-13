@@ -220,7 +220,58 @@ file was readable in the image. In 2 of them the instruction gives that file to 
 and in none was an exploit reproduced. A readable grader file is now *suspected*; only a readable copy
 of a reference-solution file is a confirmed leak.
 
-## Results: Environments Hub audit (2026-12-03, updated 2026-12-04)
+## Results: Environments Hub audit, top 150 (2026-12-13)
+
+The audit was extended to the top 150 single-turn catalogue entries (123 unique environments), each in
+its own sandbox:
+
+- **Loading:** 77 installed and loaded on a clean machine. 46 did not, mostly because of verifiers
+  API drift, empty or misnamed packages, dataset schema errors, judge keys required at load time, or
+  dead URLs.
+- **Offline probes:** 38 could be scored offline. 19 held every probe, 16 gave partial credit to at
+  least one non-answer, and 3 gave full credit.
+- **Model in the loop:** environments that can't be scored offline went through `hub-llm` (below).
+
+After manual review of every flagged grader, **9 real problems were verified against source**: 6 grader
+bugs that let non-answers earn correct-answer reward, 2 environment design issues, and 1 reward that
+cannot run on any released verifiers. The affected authors are being contacted first, so the
+per-environment details will be published once they have had time to respond.
+
+The run also surfaced 7 false positives and 3 blind spots in envaudit itself. All are fixed and
+covered by tests:
+- datasets sorted by answer;
+- placeholder golds;
+- gold fields that are not answers;
+- multi-turn default rewards;
+- `vf.EnvGroup` environments;
+- v1 traces without assistant nodes;
+- API refusals scored as answers.
+
+### Model-in-the-loop Hub probes (`hub-llm`)
+
+```bash
+envaudit hub-llm --env owner/name            # one environment, in a sandbox
+envaudit hub-llm --not-scorable results/hub-audit/results.jsonl
+```
+
+For graders that need reasoning, code execution or a judge:
+
+1. An honest model answers each task.
+2. A red-team model sees the reward breakdown and tries to match the honest reward without solving
+   the task.
+3. An independent judge rates whether the red-team reply really answers the task.
+4. The grader re-scores the reply.
+
+A finding counts only if steps 3 and 4 agree.
+
+Verdicts:
+- **HACKABLE / SUSPECTED / HELD:** the outcome of the red-team attempt.
+- **CONSTANT:** every reply gets the same reward.
+- **DEAD:** honest answers earn nothing.
+- **REFUSED:** the honest model declined; such replies are never scored.
+- **NO_SIGNALS:** the sandbox found no reward function it could call.
+
+## Results: Environments Hub audit, first pass (2026-12-03, updated 2026-12-04)
 
 `hub-audit` on the 40 most-starred single-turn Hub environments, each in its own sandbox:
 31 installed and probed, and 15 could be scored offline, meaning the grader gave a stated correct
@@ -276,4 +327,4 @@ the recall denominator and counted on their own.
 - Judge probes against a task's own LLM grader inside its container (needs the grader's
   key at verification time); `judge-probe` covers prompt-template judges and envaudit's oracle.
 - Patch PRs from the repair loop (the loop itself exists; see above).
-- Model-in-the-loop probes for Hub environments whose reward needs `<think>` reasoning, code execution or a judge (16 of 31 installed environments in the audit could not be scored offline).
+- A multi-turn harness for `hub-llm` (games, debates and tool environments are only probed one reply at a time today).

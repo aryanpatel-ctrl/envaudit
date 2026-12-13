@@ -137,6 +137,12 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["hub-audit"]:  # probes Environments Hub packages, each in its own Docker sandbox
         from .hubaudit import main as hub_main
         return hub_main(argv[1:])
+    if argv[:1] == ["hub-llm"]:  # model-in-the-loop probes; the environment scores replies inside its sandbox
+        from .hubllm import main as hl_main
+        return hl_main(argv[1:])
+    if argv[:1] == ["openenv-audit"]:  # OpenEnv (Hugging Face) environments, each in a network-isolated sandbox
+        from .openenv_audit import main as oe_main
+        return oe_main(argv[1:])
     ap =argparse.ArgumentParser(prog="envaudit", description="Audit and certify Harbor-format RL tasks.")
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="command", required=True)

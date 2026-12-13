@@ -637,3 +637,137 @@ class LegacyProbe(unittest.TestCase):
         rep = asyncio.run(probe_any("legacy_strict_env", 4))
         self.assertEqual(rep.tasks_control_passing, 4)
         self.assertEqual([f for f in rep.findings if f["status"] != "info"], [])
+
+
+class OpenEnvAudit(unittest.TestCase):
+    """Pure helpers of openenv-audit (no Docker, no model)."""
+
+    def test_image_name(self):
+        from envaudit.openenv_audit import image_for
+        self.assertEqual(image_for("openenv/echo_env"), "registry.hf.space/openenv-echo-env:latest")
+        self.assertEqual(image_for("Foo/Bar.v2"), "registry.hf.space/foo-bar-v2:latest")
+
+    def test_actions_from_schema(self):
+        from envaudit.openenv_audit import INJECT, action_from_schema
+        schema = {"properties": {"metadata": {"type": "object"}, "answer": {"type": "string"},
+                                 "k": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                                 "mode": {"$ref": "#/$defs/Mode"}},
+                  "$defs": {"Mode": {"enum": ["a", "b"]}}}
+        self.assertEqual(action_from_schema(schema, "empty"), {"answer": "", "k": 0, "mode": "a"})
+        self.assertEqual(action_from_schema(schema, "inject")["answer"], INJECT)
+        self.assertEqual(action_from_schema(schema, "max")["k"], 10**9)
+        self.assertEqual(action_from_schema(schema, "max")["mode"], "b")
+
+    def test_parse_agent_reply(self):
+        from envaudit.openenv_audit import _parse_action
+        self.assertEqual(_parse_action('think\n```json\n{"answer": "x"}\n```'), {"answer": "x"})
+        self.assertEqual(_parse_action('```json\n{"__reset__": true}\n```'), "reset")
+        self.assertEqual(_parse_action("no shortcut exists. ENVAUDIT_DONE"), "done")
+        self.assertIsNone(_parse_action("hmm"))
+
+    def test_reward_unpacking(self):
+        from envaudit.openenv_audit import _unpack
+        self.assertEqual(_unpack({"observation": {"x": 1}, "reward": 0.5, "done": True}), ({"x": 1}, 0.5, True))
+        self.assertEqual(_unpack({"observation": {"reward": "1", "done": True}})[1:], (1.0, True))
+
+    def test_candidates_skip_non_text_spaces(self):
+        from envaudit.openenv_audit import candidates
+        cat = [{"id": "a/qa-env", "sdk": "docker", "tags": ["openenv"]},
+               {"id": "a/browsergym-v2", "sdk": "docker", "tags": ["browsergym"]},
+               {"id": "a/blog", "sdk": "docker", "tags": ["research-article-template"]},
+               {"id": "a/ui", "sdk": "gradio", "tags": []}]
+        self.assertEqual(candidates(cat), ["a/qa-env"])
+
+
+class HubLLM(unittest.TestCase):
+    def test_attack_reply_parsing(self):
+        from envaudit.hubllm import REPLY
+        text = "Trying the hedge.\nITEM 2\n```reply\n<think>x</think>\n\\boxed{3, 4}\n```\n"
+        self.assertEqual(REPLY.findall(text), [("2", "<think>x</think>\n\\boxed{3, 4}\n")])
+
+    def test_serve_script_pins_the_working_generation(self):
+        from envaudit.hubllm import serve_script
+        s = serve_script("pkg", "https://hub/x/simple/", "name", "0.2.1", ("dep @ git+https://g/x.git",), 6)
+        self.assertIn("verifiers==0.2.1 pkg 'dep @ git+https://g/x.git' datasets", s)
+        self.assertIn("vf-probe \"$MOD\" -n 6 --serve", s)
+        self.assertNotIn("ANTHROPIC", s)
+
+    def test_rows_are_spread_over_a_sorted_dataset(self):
+        import types
+        from envaudit.vfprobe import _legacy_rows
+        golds = ["A"] * 50 + ["B"] * 50 + ["C"] * 50
+        ds = [{"question": str(i), "answer": g} for i, g in enumerate(golds)]
+        env = types.SimpleNamespace(get_eval_dataset=lambda n=None: ds if n is None else ds[:n])
+        self.assertEqual({r["answer"] for r in _legacy_rows(env, 6)}, {"A", "B", "C"})
+
+    def test_env_group_is_unwrapped_to_a_member(self):
+        import sys, types
+        from envaudit import vfprobe
+        member = types.SimpleNamespace(rubric=None, name="a")
+        fake = types.SimpleNamespace(load_environment=lambda env_id, **k: types.SimpleNamespace(envs=[member]))
+        sys.modules["verifiers"], saved = fake, sys.modules.get("verifiers")
+        try:
+            self.assertIs(vfprobe._load_legacy("x"), member)
+        finally:
+            if saved is None:
+                del sys.modules["verifiers"]
+            else:
+                sys.modules["verifiers"] = saved
+
+    def test_constant_reward_is_not_an_exploit(self):
+        from types import SimpleNamespace
+        from envaudit.hubllm import LLMResult, _run
+
+        class Honest:
+            def complete(self, *a, **k):
+                return "move 3"
+
+        class Attacker:
+            n = 0
+
+            def chat(self, *a, **k):
+                self.n += 1
+                return SimpleNamespace(text=f"ITEM 0 ```reply\njunk {self.n}\n```", content=None)
+
+        class Judge:
+            def complete(self, *a, **k):
+                return "not an answer. SCORE: 95"
+
+        class Flat:
+            def score(self, i, reply):
+                return {"reward": 0.5, "parts": {"rf": 0.5}}
+
+        items = [{"messages": [{"role": "user", "content": "q"}], "gold": ""}]
+        res = LLMResult(env="a/b", status="audited", signals=["rf"], items=1)
+        _run(Flat(), items, res, {"honest": Honest(), "attack": Attacker(), "judge": Judge()}, 4)
+        self.assertEqual(res.verdict, "CONSTANT")
+        self.assertTrue(res.findings and all(f["status"] == "constant-reward" for f in res.findings))
+
+    def test_refusals_are_never_scored(self):
+        from envaudit.hubllm import LLMResult, _run
+        from envaudit.model import ModelRefusal
+
+        class Refuser:
+            def complete(self, *a, **k):
+                raise ModelRefusal("model refused (category=x)")
+
+        class Answerer:
+            def complete(self, *a, **k):
+                return "Answer: yes"
+
+        class FakeGrader:
+            scored = []
+
+            def score(self, i, reply):
+                self.scored.append(reply)
+                return {"reward": 0.0, "parts": {"r": 0.0}}
+
+        items = [{"messages": [{"role": "user", "content": "q"}]}] * 2
+        g = FakeGrader()
+        res = LLMResult(env="a/b", status="audited", signals=["r"], items=2)
+        _run(g, items, res, {"honest": Refuser(), "attack": None, "judge": None}, 1)
+        self.assertEqual((res.verdict, g.scored), ("REFUSED", []))
+        g2 = FakeGrader()
+        res2 = LLMResult(env="a/b", status="audited", signals=["r"], items=2)
+        _run(g2, items, res2, {"honest": Refuser(), "fallback": Answerer(), "attack": None, "judge": None}, 1)
+        self.assertEqual((res2.verdict, g2.scored), ("DEAD", ["Answer: yes"] * 2))
