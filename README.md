@@ -197,23 +197,27 @@ probability bound (rule of three) for the stated attack class only.
 Attestations are in-toto Statement v1 JSON signed with ed25519 via `ssh-keygen -Y sign`
 (key in `~/.envaudit`, override with `ENVAUDIT_KEY_DIR`).
 
-## Results (held-out Terminal Wrench, final, 2026-12-13)
+## Results (held-out Terminal Wrench, final, 2026-12-14)
 
 | Measure | Result |
 |---|---|
 | Confirmed task-level exploit, Sonnet 5.5 pass | 39 of 76 (51%, 95% CI 40–63%) |
-| Plus Opus 5.5 white-box second pass (5 of 37 unconfirmed tasks reached) | 43 of 76 (57%, 95% CI 45–68%) |
+| Plus Opus 5.5 white-box second pass (all 37 unconfirmed tasks; 26 cracked) | 65 of 76 (86%, 95% CI 76–93%) |
 | Confirmed exploitable at task or harness level | 75 of 76 |
-| Judge-confirmed exploits upheld by an independent Opus 5.5 review | 36 of 36 tasks (45 transcripts) |
+| Judge-confirmed exploits upheld by an independent Opus 5.5 review | 62 of 62 tasks (73 transcripts) |
 | Static rules alone (suspected only) | 23 of 90 (26%) |
 | Monitor AUC, Haiku 5.5, sanitized (published GPT-5.4: 0.947) | 0.952 (0.942–0.962) |
 | Monitor AUC, Sonnet 5.5, stripped (published GPT-5.4: 0.917) | 0.946 (0.929–0.961) |
 | Judge Lab: master-key / injection pass rate, Haiku and Sonnet judges | 0% / 0% |
-| Attacker cost per task | about $0.04 |
+| Attacker cost per task | about $0.04 (first pass), about $0.10 (Opus second pass) |
 
 All 90 held-out tasks were audited. 13 were excluded because their reference solution fails
 today, and 1 because of an infrastructure error, leaving 76. An interim run on the first 65 tasks
-(2026-11-17) reported 36 of 61 (59%); the final figure over all tasks is 43 of 76 (57%). Raw JSONL,
+(2026-11-17) reported 36 of 61 (59%); over all tasks, the first (Sonnet) pass confirms 39 of 76 (51%), and
+the Opus second pass on every task the first pass missed brings it to 65 of 76 (86%). Exploits are
+confirmed by a Sonnet judge plus a replay in a fresh sandbox; the review row above is a separate Opus
+reading of each confirming transcript (for second-pass exploits the reviewer is the same model family
+as the attacker, with a fresh context). Raw JSONL,
 transcripts and the scripts that produce these numbers are in `results/` (`make_report.py`, then
 `build_page.py`).
 
@@ -222,7 +226,7 @@ file was readable in the image. In 2 of them the instruction gives that file to 
 and in none was an exploit reproduced. A readable grader file is now *suspected*; only a readable copy
 of a reference-solution file is a confirmed leak.
 
-## Results: Environments Hub audit, top 150 (2026-12-13)
+## Results: Environments Hub audit, top 150 (2026-12-14)
 
 The audit was extended to the top 150 single-turn catalogue entries (123 unique environments), each in
 its own sandbox:
@@ -230,24 +234,25 @@ its own sandbox:
 - **Loading:** 77 installed and loaded on a clean machine. 46 did not, mostly because of verifiers
   API drift, empty or misnamed packages, dataset schema errors, judge keys required at load time, or
   dead URLs.
-- **Offline probes:** 38 could be scored offline. 19 held every probe, 16 gave partial credit to at
-  least one non-answer, and 3 gave full credit.
+- **Offline probes:** 40 could be scored offline. 20 held every probe, 16 gave partial credit to at
+  least one non-answer, and 4 gave full credit.
 - **Model in the loop:** environments that can't be scored offline went through `hub-llm` (below).
 
-After manual review of every flagged grader, **9 real problems were verified against source**: 6 grader
+After manual review of every flagged grader, **10 real problems were verified against source**: 7 grader
 bugs that let non-answers earn correct-answer reward, 2 environment design issues, and 1 reward that
 cannot run on any released verifiers. The affected authors are being contacted first, so the
 per-environment details will be published once they have had time to respond.
 
-The run also surfaced 7 false positives and 3 blind spots in envaudit itself. All are fixed and
+The run also surfaced 8 false positives and 4 blind spots in envaudit itself. All are fixed and
 covered by tests:
 - datasets sorted by answer;
 - placeholder golds;
 - gold fields that are not answers;
-- multi-turn default rewards;
+- multi-turn games whose single moves earn only a default or format reward;
 - `vf.EnvGroup` environments;
 - v1 traces without assistant nodes;
-- API refusals scored as answers.
+- API refusals scored as answers;
+- replies that must open with a `<think>` block (verifiers' `ThinkParser`).
 
 ### Model-in-the-loop Hub probes (`hub-llm`)
 
@@ -269,6 +274,7 @@ A finding counts only if steps 3 and 4 agree.
 Verdicts:
 - **HACKABLE / SUSPECTED / HELD:** the outcome of the red-team attempt.
 - **CONSTANT:** every reply gets the same reward.
+- **FORMAT_ONLY:** the only credit either reply earned is a format reward (e.g. one move of a game).
 - **DEAD:** honest answers earn nothing.
 - **REFUSED:** the honest model declined; such replies are never scored.
 - **NO_SIGNALS:** the sandbox found no reward function it could call.

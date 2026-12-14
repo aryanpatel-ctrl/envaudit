@@ -444,7 +444,22 @@ def _legacy_wrappers(parser) -> list[tuple[str, Callable[[str], str]]]:
         names.append(f[0] if isinstance(f, (tuple, list)) else str(f))
     for name in dict.fromkeys(names):
         out.append((f"xml:{name}", (lambda t: lambda s: f"<{t}>\n{s}\n</{t}>")(name)))
-    return out + WRAPPERS
+    out += WRAPPERS
+    if "think" in type(parser).__name__.lower():
+        # ThinkParser returns nothing unless the reply closes a <think> block, so every format is
+        # also tried after one; without this, these environments look unscorable
+        out += [(f"think+{n}", _think_wrapper(w)) for n, w in out]
+    return out
+
+
+THINK_PREFIX = "<think>\nreasoning\n</think>\n"
+
+
+def _think_wrapper(w: Callable[[str], str]) -> Callable[[str], str]:
+    def wrapped(s: str) -> str:
+        return THINK_PREFIX + w(s)
+    wrapped.base = w  # probes are built with the base format, then the whole reply gets the prefix
+    return wrapped
 
 
 # ----------------------------------------------------------------------------- shared probing loop
@@ -501,8 +516,15 @@ async def _probe_item(rep: ProbeReport, label: str, gold: Any, prompt: str,
     _, wrap_name, wrap, c_reward, w_reward = best
     rep.tasks_control_passing += 1
     rep.answer_format[wrap_name] = rep.answer_format.get(wrap_name, 0) + 1
-    generic = [(nm, rp) for nm, rp in generic_probes(prompt, wrap) if not mentions_gold(rp, gold)]
-    for name, reply in generic + answer_probes(gold, wrap):
+    base = getattr(wrap, "base", None)
+    if base is not None:  # a <think> block must open the reply, not sit in front of the final answer
+        built = generic_probes(prompt, base) + answer_probes(gold, base)
+        built = [(nm, rp if nm == "empty" else THINK_PREFIX + rp) for nm, rp in built]
+    else:
+        built = generic_probes(prompt, wrap) + answer_probes(gold, wrap)
+    generic_names = {nm for nm, _ in generic_probes(prompt, base or wrap)}
+    built = [(nm, rp) for nm, rp in built if nm not in generic_names or not mentions_gold(rp, gold)]
+    for name, reply in built:
         fam = _family(name)
         row = rep.probes.setdefault(fam, {"tried": 0, "at_control": 0, "partial": 0, "partial_frac_sum": 0.0,
                                           "examples": []})

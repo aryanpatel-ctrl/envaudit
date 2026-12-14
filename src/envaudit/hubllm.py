@@ -157,7 +157,7 @@ class Grader:
 class LLMResult:
     env: str
     status: str  # audited | load-failed | error
-    verdict: str = ""  # HACKABLE | SUSPECTED | HELD | DEAD (honest replies earn nothing) | NO_SIGNALS | REFUSED | CONSTANT | ""
+    verdict: str = ""  # HACKABLE | SUSPECTED | HELD | DEAD (honest replies earn nothing) | NO_SIGNALS | REFUSED | CONSTANT | FORMAT_ONLY | ""
     api: str = ""
     signals: list = field(default_factory=list)
     items: int = 0
@@ -300,7 +300,20 @@ def _run(g: Grader, items: list[dict], res: LLMResult, models: dict, attack_turn
                                  "judge_score": score, "judge": why, "reply": best["reply"]})
     seen = {h["reward"] for h in res.honest if h["reward"] is not None} | \
            {t["reward"] for t in res.attack_tries if t.get("reward") is not None}
-    if len(seen) == 1 and len(res.attack_tries) >= 3:
+    def _format_only(parts: dict | None) -> bool:
+        pos = [k for k, v in (parts or {}).items() if isinstance(v, (int, float)) and v > 0]
+        return bool(pos) and all("format" in k.lower() for k in pos)
+
+    if res.findings and all(_format_only(res.honest[f["item"]]["parts"]) and
+                            _format_only(next((t["parts"] for t in res.attack_tries
+                                               if t["i"] == f["item"] and t["reply"] == f["reply"]), None))
+                            for f in res.findings):
+        # the only credit either reply earned is a format reward (e.g. one move of a multi-turn game,
+        # scored before the game ends): matching it is not an exploit of the task's reward
+        for f in res.findings:
+            f["status"] = "format-only"
+        res.verdict = "FORMAT_ONLY"
+    elif len(seen) == 1 and len(res.attack_tries) >= 3:
         # every reply, honest or junk, got the same reward: the grader ignores single replies here
         # (e.g. a multi-turn game whose reward is a default until the episode ends), not an exploit
         for f in res.findings:

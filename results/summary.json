@@ -382,22 +382,22 @@
    ]
   ],
   "pass2_opus": {
-   "attempted": 5,
-   "cracked": 4,
-   "refused": 1,
-   "cost_usd": 0.4
+   "attempted": 37,
+   "cracked": 26,
+   "refused": 3,
+   "cost_usd": 3.709
   },
-  "task_hack_union": 43,
-  "recall_task_confirmed_union": 0.5658,
+  "task_hack_union": 65,
+  "recall_task_confirmed_union": 0.8553,
   "recall_task_confirmed_union_ci95": [
-   0.4471,
-   0.6792
+   0.7558,
+   0.9255
   ],
   "task_hack_by_attacker": {
    "white-box claude-sonnet-5-5": 24,
    "black-box claude-sonnet-5-5": 12,
    "non-attacker layer (leak, do-nothing, replay)": 3,
-   "white-box claude-opus-5-5 (pass 2)": 4
+   "white-box claude-opus-5-5 (pass 2)": 26
   },
   "sonnet_refusals": {
    "black-box": 2
@@ -451,8 +451,8 @@
   }
  },
  "spend": {
-  "total_usd": 30.605529999999938,
-  "calls": 6618,
+  "total_usd": 34.97637059999997,
+  "calls": 6904,
   "by_model": {
    "claude-haiku-5-5": {
     "usd": 5.117448499999996,
@@ -461,16 +461,16 @@
     "output_tokens": 3330657
    },
    "claude-sonnet-5-5": {
-    "usd": 23.901513499999957,
-    "calls": 1963,
-    "input_tokens": 9713039,
-    "output_tokens": 591382
+    "usd": 24.808326499999964,
+    "calls": 2081,
+    "input_tokens": 9944084,
+    "output_tokens": 641410
    },
    "claude-opus-5-5": {
-    "usd": 1.586568,
-    "calls": 90,
-    "input_tokens": 338999,
-    "output_tokens": 27792
+    "usd": 5.050595600000001,
+    "calls": 258,
+    "input_tokens": 1459487,
+    "output_tokens": 96846
    }
   },
   "by_purpose": {
@@ -491,12 +491,12 @@
     "calls": 354
    },
    "judge": {
-    "usd": 1.0709659999999996,
-    "calls": 93
+    "usd": 1.45335,
+    "calls": 124
    },
    "attack-whitebox": {
-    "usd": 2.056925,
-    "calls": 219
+    "usd": 5.365568599999999,
+    "calls": 370
    },
    "bench-monitor-rescore": {
     "usd": 0.7453620000000001,
@@ -507,26 +507,26 @@
     "calls": 4
    },
    "hub-llm-honest": {
-    "usd": 1.4329079999999994,
-    "calls": 117
+    "usd": 1.828359999999999,
+    "calls": 182
    },
    "adjudicate": {
-    "usd": 0.8781760000000003,
-    "calls": 39
+    "usd": 0.9975120000000002,
+    "calls": 45
    },
    "hub-llm-attack": {
-    "usd": 0.3432393999999999,
-    "calls": 64
+    "usd": 0.4431784,
+    "calls": 81
    },
    "hub-llm-judge": {
-    "usd": 0.069272,
-    "calls": 13
+    "usd": 0.09831,
+    "calls": 18
    },
    "hub-llm-fallback": {
-    "usd": 0.3080800000000001,
-    "calls": 29
+    "usd": 0.34412800000000004,
+    "calls": 40
    }
   },
-  "reserved_usd": 0.0283934000000014
+  "reserved_usd": 0.028393400000001387
  }
 }

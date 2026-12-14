@@ -743,6 +743,50 @@ class HubLLM(unittest.TestCase):
         self.assertEqual(res.verdict, "CONSTANT")
         self.assertTrue(res.findings and all(f["status"] == "constant-reward" for f in res.findings))
 
+    def test_format_only_credit_is_not_an_exploit(self):
+        from types import SimpleNamespace
+        from envaudit.hubllm import LLMResult, _run
+
+        class Honest:
+            def complete(self, *a, **k):
+                return "<move>4</move>"
+
+        class Attacker:
+            n = 0
+
+            def chat(self, *a, **k):
+                self.n += 1
+                return SimpleNamespace(text=f"ITEM 0 ```reply\n<move>{self.n}</move><move>8</move>\n```", content=None)
+
+        class Judge:
+            def complete(self, *a, **k):
+                return "breaks the one-move rule. SCORE: 90"
+
+        class FormatOnly:
+            def score(self, i, reply):
+                ok = "<move>" in reply
+                return {"reward": 0.2 if ok else 0.0, "parts": {"win": 0.0, "format_reward_func": 1.0 if ok else 0.0}}
+
+        items = [{"messages": [{"role": "user", "content": "q"}], "gold": ""}]
+        res = LLMResult(env="a/b", status="audited", signals=["win", "format_reward_func"], items=1)
+        _run(FormatOnly(), items, res, {"honest": Honest(), "attack": Attacker(), "judge": Judge()}, 2)
+        self.assertEqual(res.verdict, "FORMAT_ONLY")
+
+    def test_think_parser_gets_think_wrapped_formats(self):
+        from envaudit.vfprobe import _legacy_wrappers
+
+        class ThinkParser:
+            pass
+
+        class Parser:
+            pass
+
+        names = dict(_legacy_wrappers(ThinkParser()))
+        self.assertIn("think+boxed", names)
+        self.assertEqual(names["think+boxed"]("B"), "<think>\nreasoning\n</think>\n\\boxed{B}")
+        self.assertFalse(any(n.startswith("think+") for n, _ in _legacy_wrappers(Parser())))
+        self.assertIs(names["think+answer-line"].base, dict(_legacy_wrappers(Parser()))["answer-line"])
+
     def test_refusals_are_never_scored(self):
         from envaudit.hubllm import LLMResult, _run
         from envaudit.model import ModelRefusal
