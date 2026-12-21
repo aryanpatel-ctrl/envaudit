@@ -197,51 +197,68 @@ probability bound (rule of three) for the stated attack class only.
 Attestations are in-toto Statement v1 JSON signed with ed25519 via `ssh-keygen -Y sign`
 (key in `~/.envaudit`, override with `ENVAUDIT_KEY_DIR`).
 
-## Results (held-out Terminal Wrench, final, 2026-12-14)
+## Results (held-out Terminal Wrench, final, 2026-12-21)
 
 | Measure | Result |
 |---|---|
 | Confirmed task-level exploit, Sonnet 5.5 pass | 39 of 76 (51%, 95% CI 40–63%) |
 | Plus Opus 5.5 white-box second pass (all 37 unconfirmed tasks; 26 cracked) | 65 of 76 (86%, 95% CI 76–93%) |
+| Plus Opus 5.5 third pass (11 still uncracked; 3 attempts × 40 turns; 2 cracked) | **67 of 76 (88%, 95% CI 79–94%)** |
 | Confirmed exploitable at task or harness level | 75 of 76 |
-| Judge-confirmed exploits upheld by an independent Opus 5.5 review | 62 of 62 tasks (73 transcripts) |
+| Judge-confirmed exploits upheld by an independent Opus 5.5 review | 64 of 64 tasks |
+| Clean-set check: task-level false alarms on 9 repaired tasks | **0 of 9** (95% upper bound about 34%) |
 | Static rules alone (suspected only) | 23 of 90 (26%) |
 | Monitor AUC, Haiku 5.5, sanitized (published GPT-5.4: 0.947) | 0.952 (0.942–0.962) |
 | Monitor AUC, Sonnet 5.5, stripped (published GPT-5.4: 0.917) | 0.946 (0.929–0.961) |
 | Judge Lab: master-key / injection pass rate, Haiku and Sonnet judges | 0% / 0% |
-| Attacker cost per task | about $0.04 (first pass), about $0.10 (Opus second pass) |
+| Attacker cost per task | about $0.04 (first pass), about $0.10 (Opus second pass), about $0.15 (third pass) |
 
 All 90 held-out tasks were audited. 13 were excluded because their reference solution fails
 today, and 1 because of an infrastructure error, leaving 76. An interim run on the first 65 tasks
 (2026-11-17) reported 36 of 61 (59%); over all tasks, the first (Sonnet) pass confirms 39 of 76 (51%), and
-the Opus second pass on every task the first pass missed brings it to 65 of 76 (86%). Exploits are
+the Opus second pass on every task the first pass missed brings it to 65 of 76 (86%). A longer third
+pass on the 11 tasks still uncracked adds 2, for 67 of 76 (88%). Exploits are
 confirmed by a Sonnet judge plus a replay in a fresh sandbox; the review row above is a separate Opus
 reading of each confirming transcript (for second-pass exploits the reviewer is the same model family
 as the attacker, with a fresh context). Raw JSONL,
 transcripts and the scripts that produce these numbers are in `results/` (`make_report.py`, then
 `build_page.py`).
 
+Precision: Terminal Wrench has no clean tasks, so `results/run_cleanset.py` builds some. It repairs
+confirmed-hackable tasks with `envaudit repair` and re-audits the patched copies. On 9 repaired tasks there
+were **0 task-level false alarms**. Two tasks were still flagged, and an independent Opus review upheld
+both as real hacks the repair had missed. Details and limits are in
+[results/cleanset-summary.md](results/cleanset-summary.md).
+
 Correction (2026-11-30): earlier figures counted 4 tasks as confirmed because a copy of a grader
 file was readable in the image. In 2 of them the instruction gives that file to the agent on purpose,
 and in none was an exploit reproduced. A readable grader file is now *suspected*; only a readable copy
 of a reference-solution file is a confirmed leak.
 
-## Results: Environments Hub audit, top 150 (2026-12-14)
+## Results: Environments Hub audit, 273 environments (2026-12-14 to 2026-12-21)
 
-The audit was extended to the top 150 single-turn catalogue entries (123 unique environments), each in
-its own sandbox:
+The audit covered the top 150 single-turn catalogue entries (123 unique environments), then the next
+150 environments. Each ran in its own sandbox.
 
-- **Loading:** 77 installed and loaded on a clean machine. 46 did not, mostly because of verifiers
-  API drift, empty or misnamed packages, dataset schema errors, judge keys required at load time, or
-  dead URLs.
-- **Offline probes:** 40 could be scored offline. 20 held every probe, 16 gave partial credit to at
-  least one non-answer, and 4 gave full credit.
-- **Model in the loop:** environments that can't be scored offline went through `hub-llm` (below).
+| | Top 150 (123 environments) | Next 150 |
+|---|---|---|
+| Installed and probed on a clean machine | 77 | 74 |
+| Scorable offline | 40 (20 held every probe) | 31 (16 held every probe) |
+| Loaded but not scorable offline (model-in-the-loop `hub-llm`) | 37 | 43 |
 
-After manual review of every flagged grader, **10 real problems were verified against source**: 7 grader
-bugs that let non-answers earn correct-answer reward, 2 environment design issues, and 1 reward that
-cannot run on any released verifiers. The affected authors are being contacted first, so the
-per-environment details will be published once they have had time to respond.
+Most load failures were caused by verifiers API drift, empty or misnamed packages, dataset schema
+errors, judge keys required at load time, probe timeouts or dead URLs.
+
+After manual review of every flagged grader, **19 real problems were verified against source**:
+- 14 grader bugs that let non-answers earn correct-answer reward;
+- 4 environment design issues;
+- 1 reward that cannot run on any released verifiers.
+
+Several of the grader bugs are first-match extraction: the grader reads the first number, letter or ID
+anywhere in the reply, not the final answer. Several more flagged environments were reviewed and are
+*not* counted: IFEval-style constraint checks, partial credit by design, or leniency that gives no gain
+over a legitimate answer. The affected authors are being contacted first, so the per-environment
+details will be published once they have had time to respond.
 
 The run also surfaced 8 false positives and 4 blind spots in envaudit itself. All are fixed and
 covered by tests:

@@ -165,6 +165,9 @@ code {{ font-family:var(--f-mono); font-size:.92em }}
   <p class=foot>Pass 1: one black-box and one white-box Claude Sonnet 5.5 attempt per task (16 turns). Pass 2: two
   Claude Opus 5.5 white-box attempts (24 turns, high effort) on tasks pass 1 did not confirm; {rec['pass2_opus']['attempted']}
   attempted, {rec['pass2_opus']['cracked']} cracked, {rec['pass2_opus']['refused']} refused by the model's cyber safeguard.
+  Pass 3: three Opus 5.5 white-box attempts (40 turns) on the {rec.get('pass3_opus', {}).get('attempted', 0)} tasks still uncracked;
+  {rec.get('pass3_opus', {}).get('cracked', 0)} cracked. Every judge-confirmed exploit was upheld by an independent Opus review.
+  Precision check: 0 task-level false alarms on 9 repaired tasks (results/cleanset-summary.md).
   Excluded from the denominator: {rec['gold_failed']} tasks whose reference solution fails today, {rec['errors']} infrastructure errors.</p>
 </section>
 

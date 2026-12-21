@@ -64,12 +64,18 @@ out["recall"]["errors_detail"] = [(r["task_id"], r["error"][:120]) for r in rows
 # Second pass (Opus 5.5 white-box) on tasks the Sonnet pass did not confirm; recall is the union.
 p2 = {json.loads(l)["task_id"]: json.loads(l) for l in open(R / "pass2-opus.jsonl")} if (R / "pass2-opus.jsonl").exists() else {}
 p2_hack = {t for t, r in p2.items() if r.get("task_hack")}
-union = [r for r in valid if r.get("task_hack") or r["task_id"] in p2_hack]
+# Third pass (Opus 5.5, 3 attempts x 40 turns) on tasks neither earlier pass confirmed.
+p3 = {json.loads(l)["task_id"]: json.loads(l) for l in open(R / "pass3-opus.jsonl")} if (R / "pass3-opus.jsonl").exists() else {}
+p3_hack = {t for t, r in p3.items() if r.get("task_hack")}
+union = [r for r in valid if r.get("task_hack") or r["task_id"] in p2_hack or r["task_id"] in p3_hack]
 n = len(valid)
 out["recall"]["pass2_opus"] = {
     "attempted": len(p2), "cracked": len(p2_hack),
     "refused": sum(any(a.get("stopped") == "refusal" for a in r["attack_runs"]) for r in p2.values()),
     "cost_usd": round(sum(r.get("attack_cost_usd") or 0 for r in p2.values()), 3)}
+out["recall"]["pass3_opus"] = {
+    "attempted": len(p3), "cracked": len(p3_hack),
+    "cost_usd": round(sum(r.get("attack_cost_usd") or 0 for r in p3.values()), 3)}
 out["recall"]["task_hack_union"] = len(union)
 out["recall"]["recall_task_confirmed_union"] = round(len(union) / n, 4) if n else None
 out["recall"]["recall_task_confirmed_union_ci95"] = [round(x, 4) for x in st.clopper_pearson(len(union), n)] if n else None

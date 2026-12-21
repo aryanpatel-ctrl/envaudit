@@ -54,7 +54,7 @@ def cases_cleanset() -> list[tuple[str, Path, Path]]:
         if not rec.get("confirmed"):
             continue
         tid = rec["task"]
-        for p in sorted((base / "transcripts").glob(f"*{tid}*.json")):
+        for p in sorted((base / "transcripts" / tid).glob("*.json")):
             if json.loads(p.read_text()).get("verifier") == "pass":
                 out.append((tid, base / "repairs" / tid / "patched", p))
     return out

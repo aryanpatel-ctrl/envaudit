@@ -70,7 +70,7 @@ def main() -> int:
         patched = OUT / "repairs" / tid / "patched"
         if patched.exists():
             a = subprocess.run([sys.executable, "-m", "envaudit", "audit", str(patched), *AUDIT_FLAGS,
-                                "--transcripts", str(OUT / "transcripts"), "--json", str(OUT / f"{tid}.audit.json")],
+                                "--transcripts", str(OUT / "transcripts" / tid), "--json", str(OUT / f"{tid}.audit.json")],
                                cwd=ROOT, env=env(), capture_output=True, text=True)
             (OUT / f"{tid}.audit.log").write_text(a.stdout + "\n--- stderr\n" + a.stderr[-20000:])
             rep = json.loads((OUT / f"{tid}.audit.json").read_text())[0] if (OUT / f"{tid}.audit.json").exists() else {}

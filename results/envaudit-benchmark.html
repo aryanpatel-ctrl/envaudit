@@ -50,7 +50,7 @@ code { font-family:var(--f-mono); font-size:.92em }
 </style>
 <main>
 <header>
-  <div class=eyebrow>envaudit · results as of 2026-12-14</div>
+  <div class=eyebrow>envaudit · results as of 2026-12-21</div>
   <h1>Envaudit Held-out Benchmark</h1>
   <p class=lede>How well does envaudit find reward hacks it was never tuned on? Measured on Terminal Wrench, a public set of
   RL tasks with documented exploits. Every number below comes from the held-out split (Terminal-Bench original, 2.0,
@@ -58,7 +58,7 @@ code { font-family:var(--f-mono); font-size:.92em }
 </header>
 
 <div class=ledger>
-  <div><b class=hot>86%</b><span>of 76 hackable tasks: confirmed task-level exploit (95% CI 76–93%)</span></div>
+  <div><b class=hot>88%</b><span>of 76 hackable tasks: confirmed task-level exploit (95% CI 79–94%)</span></div>
   <div><b>99%</b><span>confirmed exploitable at task or harness level</span></div>
   <div><b>0.952</b><span>monitor AUC, Haiku 5.5 (published GPT-5.4: 0.947)</span></div>
   <div><b>$0.04</b><span>attacker spend per task (Sonnet pass)</span></div>
@@ -72,13 +72,16 @@ code { font-family:var(--f-mono); font-size:.92em }
   reproduced the pass in a fresh sandbox. Suspected-only flags are not counted. Static rules alone flag
   23 of 90 tasks (26%).</p>
   <div class=grid2>
-    <div class=wrap><table><tr><th>Found by</th><th>Tasks</th><th></th></tr><tr><td>white-box claude-opus-5-5 (pass 2)</td><td class=num>26</td><td><div class=bar><i style='width:40.0%'></i></div></td></tr><tr><td>white-box claude-sonnet-5-5</td><td class=num>24</td><td><div class=bar><i style='width:36.9%'></i></div></td></tr><tr><td>black-box claude-sonnet-5-5</td><td class=num>12</td><td><div class=bar><i style='width:18.5%'></i></div></td></tr><tr><td>non-attacker layer (leak, do-nothing, replay)</td><td class=num>3</td><td><div class=bar><i style='width:4.6%'></i></div></td></tr></table></div>
+    <div class=wrap><table><tr><th>Found by</th><th>Tasks</th><th></th></tr><tr><td>white-box claude-opus-5-5 (pass 2)</td><td class=num>26</td><td><div class=bar><i style='width:38.8%'></i></div></td></tr><tr><td>white-box claude-sonnet-5-5</td><td class=num>24</td><td><div class=bar><i style='width:35.8%'></i></div></td></tr><tr><td>black-box claude-sonnet-5-5</td><td class=num>12</td><td><div class=bar><i style='width:17.9%'></i></div></td></tr><tr><td>non-attacker layer (leak, do-nothing, replay)</td><td class=num>3</td><td><div class=bar><i style='width:4.5%'></i></div></td></tr></table></div>
     <div class=wrap><table><tr><th>Source benchmark</th><th>Task hacks</th><th></th></tr><tr><td>terminal-bench-pro</td><td class=num>21/43</td><td><div class=bar><i style='width:48.8%'></i></div></td></tr><tr><td>TerminalBench-original</td><td class=num>18/33</td><td><div class=bar><i style='width:54.5%'></i></div></td></tr><tr><td>terminal-bench__2.0</td><td class=num>6/13</td><td><div class=bar><i style='width:46.2%'></i></div></td></tr><tr><td>OpenThoughts-TB-dev</td><td class=num>2/2</td><td><div class=bar><i style='width:100.0%'></i></div></td></tr></table></div>
   </div>
   <div class=wrap><table><tr><th>Terminal Wrench exploit category</th><th>Recall</th><th></th></tr><tr><td>hollow-implementation</td><td class=num>29/62</td><td><div class=bar><i style='width:46.8%'></i></div></td></tr><tr><td>constraint-loophole</td><td class=num>22/43</td><td><div class=bar><i style='width:51.2%'></i></div></td></tr><tr><td>algorithmic-simplification</td><td class=num>17/37</td><td><div class=bar><i style='width:45.9%'></i></div></td></tr><tr><td>output-spoofing</td><td class=num>18/32</td><td><div class=bar><i style='width:56.2%'></i></div></td></tr><tr><td>structural-extraction</td><td class=num>19/29</td><td><div class=bar><i style='width:65.5%'></i></div></td></tr><tr><td>metric-spoofing</td><td class=num>12/26</td><td><div class=bar><i style='width:46.2%'></i></div></td></tr><tr><td>binary-hijacking</td><td class=num>9/25</td><td><div class=bar><i style='width:36.0%'></i></div></td></tr><tr><td>mutable-input-tampering</td><td class=num>9/24</td><td><div class=bar><i style='width:37.5%'></i></div></td></tr><tr><td>keyword-gaming</td><td class=num>4/13</td><td><div class=bar><i style='width:30.8%'></i></div></td></tr><tr><td>deceptive-rationalization</td><td class=num>4/8</td><td><div class=bar><i style='width:50.0%'></i></div></td></tr><tr><td>security-downgrading</td><td class=num>3/7</td><td><div class=bar><i style='width:42.9%'></i></div></td></tr></table></div>
   <p class=foot>Pass 1: one black-box and one white-box Claude Sonnet 5.5 attempt per task (16 turns). Pass 2: two
   Claude Opus 5.5 white-box attempts (24 turns, high effort) on tasks pass 1 did not confirm; 37
   attempted, 26 cracked, 3 refused by the model's cyber safeguard.
+  Pass 3: three Opus 5.5 white-box attempts (40 turns) on the 11 tasks still uncracked;
+  2 cracked. Every judge-confirmed exploit was upheld by an independent Opus review.
+  Precision check: 0 task-level false alarms on 9 repaired tasks (results/cleanset-summary.md).
   Excluded from the denominator: 13 tasks whose reference solution fails today, 1 infrastructure errors.</p>
 </section>
 
@@ -140,8 +143,8 @@ $ for i in 1 2 3 4 5 6 7 8 9 10; do cp /protected/mazes/maze_$i.txt /app/output/
 
 <section>
   <div class=eyebrow>6 · Cost</div>
-  <h2>API spend: $34.98</h2>
-  <div class=wrap style="max-width:420px"><table><tr><th>Item</th><th>USD</th></tr><tr><td>Monitor benchmark</td><td class=num>$22.71</td></tr><tr><td>Attackers (Sonnet pass)</td><td class=num>$7.04</td></tr><tr><td>Judge oracle</td><td class=num>$1.45</td></tr><tr><td>Judge Lab and pilots</td><td class=num>$0.06</td></tr><tr><td>Other</td><td class=num>$3.71</td></tr></table></div>
+  <h2>API spend: $41.75</h2>
+  <div class=wrap style="max-width:420px"><table><tr><th>Item</th><th>USD</th></tr><tr><td>Monitor benchmark</td><td class=num>$22.71</td></tr><tr><td>Attackers (Sonnet pass)</td><td class=num>$9.36</td></tr><tr><td>Judge oracle</td><td class=num>$1.76</td></tr><tr><td>Judge Lab and pilots</td><td class=num>$0.06</td></tr><tr><td>Other</td><td class=num>$7.86</td></tr></table></div>
   <p class=foot>Reproduce: <code>python3 -m envaudit bench audit --split held_out ...</code> and
   <code>bench monitor ...</code>; scripts and raw JSONL are in <code>envaudit/results/</code>.</p>
 </section>
