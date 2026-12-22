@@ -250,14 +250,15 @@ Most load failures were caused by verifiers API drift, empty or misnamed package
 errors, judge keys required at load time, probe timeouts or dead URLs.
 
 After manual review of every flagged grader, **19 real problems were verified against source**:
-- 14 grader bugs that let non-answers earn correct-answer reward;
+- 14 grader bugs that score answers wrongly: most credit a wrong answer or a non-answer, and some also
+  under-reward a correct one;
 - 4 environment design issues;
 - 1 reward that cannot run on any released verifiers.
 
 Several of the grader bugs are first-match extraction: the grader reads the first number, letter or ID
 anywhere in the reply, not the final answer. Several more flagged environments were reviewed and are
 *not* counted: IFEval-style constraint checks, partial credit by design, or leniency that gives no gain
-over a legitimate answer. The affected authors are being contacted first, so the per-environment
+over a legitimate answer. The affected authors will be contacted first, so the per-environment
 details will be published once they have had time to respond.
 
 The run also surfaced 8 false positives and 4 blind spots in envaudit itself. All are fixed and
