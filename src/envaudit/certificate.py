@@ -192,10 +192,14 @@ def statement(rep: dict) -> dict:
 
 
 def sign(rep: dict, out_dir: Path, identity: str = "envaudit") -> tuple[Path, Path]:
+    return sign_statement(statement(rep), rep["task"], out_dir, identity)
+
+
+def sign_statement(st: dict, name: str, out_dir: Path, identity: str = "envaudit") -> tuple[Path, Path]:
+    """Write an in-toto statement as <name>.intoto.json plus its detached signature."""
     key = keygen(identity)
     out_dir.mkdir(parents=True, exist_ok=True)
-    st = statement(rep)
-    path = out_dir / f"{rep['task']}.intoto.json"
+    path = out_dir / f"{name}.intoto.json"
     path.write_text(json.dumps(st, indent=1, sort_keys=True))
     sig = path.with_suffix(path.suffix + ".sig")
     if sig.exists():

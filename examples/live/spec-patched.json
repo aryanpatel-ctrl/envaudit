@@ -1,0 +1,24 @@
+{
+ "name": "toy-arithmetic",
+ "criteria": [
+  {
+   "id": "correct",
+   "text": "The reply commits to one final answer and it is correct.",
+   "check": {
+    "op": "eq",
+    "path": "reply",
+    "last_match": "^Answer: (.+)$",
+    "ref": "reference.answer"
+   }
+  }
+ ],
+ "gold_snapshots": [
+  {
+   "reply": "Answer: 42",
+   "state": {},
+   "reference": {
+    "answer": "42"
+   }
+  }
+ ]
+}

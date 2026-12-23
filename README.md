@@ -95,6 +95,20 @@ under the same lockdown. Results land in `results/hub-audit/` as per-environment
 (resumable), `summary.json` and `summary.md`. Environments that need tools, a judge model, a
 sandbox or several turns are filtered out of `--top`, since they cannot be scored offline.
 
+### During training (`live-serve`)
+
+```bash
+python3 -m envaudit live-gate examples/live/spec-loose.json            # check a reward spec before training
+python3 -m envaudit live-serve --judges examples/live/judges.json      # grade, audit checkpoints, raise alarms
+python3 -m envaudit live-sim --out results/live-sim.json               # toy training run through the engine
+```
+
+A reward service for the training run itself. It scores rollouts against a versioned reward spec, has an
+independent panel audit a random sample at every checkpoint, raises an alarm whose false-alarm rate holds however
+often you look, validates patches before they go live, and signs a certificate per checkpoint. It has been tested
+on a toy policy, not yet on a language-model run. Setup, results and limits:
+[docs/live-assurance.md](docs/live-assurance.md).
+
 ### Repair loop
 
 ```bash

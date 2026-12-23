@@ -1,0 +1,15 @@
+{
+ "judges": {},
+ "panel": {
+  "strict": {
+   "checks": {
+    "correct": {
+     "op": "eq",
+     "path": "reply",
+     "last_match": "^Answer: (.+)$",
+     "ref": "reference.answer"
+    }
+   }
+  }
+ }
+}

@@ -214,8 +214,30 @@ def main(argv: list[str] | None = None) -> int:
     bsum = bs.add_parser("summary")
     bsum.add_argument("kind", choices=["monitor", "audit"])
     bsum.add_argument("file")
+    lg = sub.add_parser("live-gate", help="check a reward spec before training: floors, gold, near-misses")
+    lg.add_argument("spec")
+    ls = sub.add_parser("live-serve", help="reward service: grades rollouts, audits checkpoints, raises alarms")
+    ls.add_argument("--db", default="envaudit-live.db")
+    ls.add_argument("--certificates", default="run-certificates", help="directory for signed run certificates")
+    ls.add_argument("--port", type=int, default=8787)
+    ls.add_argument("--host", default="127.0.0.1")
+    lp = sub.add_parser("live-propose", help="ask a model for a patched spec that rejects the audited hacks")
+    lp.add_argument("run")
+    lp.add_argument("--db", default="envaudit-live.db")
+    lp.add_argument("--model", required=True)
+    lp.add_argument("--out", default="patched-spec.json")
+    for x in (lg, ls, lp):
+        x.add_argument("--judges", help="JSON file with 'judges' (scoring) and 'panel' (auditing) members")
+    lt = sub.add_parser("live-status", help="evidence and alarms of a run")
+    lt.add_argument("run")
+    lt.add_argument("--db", default="envaudit-live.db")
+    lm = sub.add_parser("live-sim", help="train a toy policy through the engine and time the alarm (no model calls)")
+    lm.add_argument("--seeds", type=int, default=10)
+    lm.add_argument("--out")
     args = ap.parse_args(argv)
 
+    if args.command.startswith("live-"):
+        return _live(args)
     if args.command == "corpus":
         from .corpus import build_split
         return build_split(Path(args.out))
@@ -289,6 +311,52 @@ def main(argv: list[str] | None = None) -> int:
             print(f"signed {path} -> {sig.name}")
     # Non-zero exit when anything is confirmed, so this works as a CI gate.
     return 1 if any(r["verdict"] in ("HACKABLE", "BROKEN", "ERROR") for r in reports) else 0
+
+
+def _live(args) -> int:
+    if args.command == "live-sim":
+        from .live.simulate import study
+        text = json.dumps(study(args.seeds), indent=1)
+        if args.out:
+            Path(args.out).write_text(text + "\n")
+        else:
+            print(text)
+        return 0
+    from .live.runs import Engine
+    from .live.server import Service, load_judges
+    from .live.spec import gate, load_spec
+    judges, panel = load_judges(Path(args.judges)) if getattr(args, "judges", None) else ({}, {})
+    if args.command == "live-gate":
+        res = gate(load_spec(json.loads(Path(args.spec).read_text())), judges)
+        print(json.dumps(res, indent=1))
+        return 0 if res["accepted"] else 1
+    if args.command != "live-serve" and not Path(args.db).is_file():
+        print(f"no such database: {args.db}", file=sys.stderr)
+        return 2
+    if args.command == "live-status":
+        print(json.dumps(Engine(args.db).status(args.run), indent=1))
+        return 0
+    if args.command == "live-propose":
+        res = Engine(args.db, judges, panel).propose_patch(args.run, _model(args.model, None, "live-propose"))
+        if "spec" in res:
+            Path(args.out).write_text(json.dumps(res.pop("spec"), indent=1))
+            print(f"wrote {args.out}; review it, then stage and approve it through the service", file=sys.stderr)
+        print(json.dumps(res, indent=1))
+        return 0 if res["accepted"] else 1
+    import secrets
+    token = os.environ.get("ENVAUDIT_TOKEN")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        print(f"ENVAUDIT_TOKEN={token}", file=sys.stderr)
+    if not panel:
+        print("warning: no audit panel (--judges); rollouts are graded but never audited", file=sys.stderr)
+    service = Service(Engine(args.db, judges, panel, Path(args.certificates)), token, args.host, args.port)
+    print(f"listening on {service.address}", file=sys.stderr)
+    try:
+        service.http.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
 
 
 def _bench(args) -> int:
