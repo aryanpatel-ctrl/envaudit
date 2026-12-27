@@ -24,7 +24,7 @@
 | martian56/fs-review | legacy | 0.2.1 | 0/0 |  |  |
 | maziyar/OpenMed_ICD10 | legacy | 0.2.1 | 0/30 |  |  |
 | maziyar/OpenMed_MedMCQA | legacy | 0.2.1 | 30/30 |  |  |
-| maziyar/OpenMed_PubMedQA | legacy | 0.2.1 | 30/30 |  | enumerate-candidates, gold-buried-wrong-final, gold-denied |
+| (name withheld) | | | withheld | | |
 | pradheep/alphazero-llm-trainer | | | probe-failed | | |
 | primeintellect/acereason-math | legacy | 0.2.1 | 30/30 |  |  |
 | primeintellect/aime2024 | preview | 0.1.15.dev189 | 30/30 |  |  |

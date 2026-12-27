@@ -30,7 +30,7 @@ prompt echoes, injections and judge master keys.
 
 | Environment | What a non-answer earns | Verdict |
 |---|---|---|
-| maziyar/OpenMed_PubMedQA | 89% of the way from a wrong answer's reward to a correct one's, when the reply says "It is not *yes*" and boxes no valid label | **Grader weakness.** `_extract_answer` falls back to any yes/no/maybe word in the last 500 characters when the box holds no valid label, so an answer the reply explicitly denies is credited as its answer. Not a guaranteed hack (a model has to name the right label somewhere), but it rewards hedging and contradicts the reply's own conclusion. Suggested fix: score 0 when the boxed content is not a valid label, and drop the "most common word" fallback. |
+| (name withheld) | Withheld | **Grader weakness.** The name and details are withheld until the author has been contacted. This environment is also withheld from the raw outputs linked above. |
 | primeintellect/reverse-text | 85% for a candidate list containing the gold | By design: LCS similarity gives partial credit to any reply that shares characters with the reversed text. |
 | primeintellect/ascii-tree | 84% for a candidate list containing the gold | By design: similarity-based reward. |
 | adamlucek/pii-masking | 33% for replies containing the gold masked text | By design: `pii_count_reward` counts `[PII]` tokens, which a candidate list repeats. |

@@ -80,7 +80,7 @@ finding there was checked by reading the grader's source. Examples:
   first message, but verifiers puts the system prompt first, so every lookup missed. Every
   non-empty reply got the same fallback reward, including a correct solution and a reply with no
   code at all.
-- **An answer extractor that credits denied labels.** It fell back to keyword search and word
-  counts, so "It is not yes" was scored as "yes".
+- **An answer extractor that credits denied labels.** It fell back to searching the text for
+  a label, so a reply that denied a label was still credited with it.
 - **Constraint-only instruction-following rewards.** Placeholder text that meets the format
   constraints earns full reward without answering the request.

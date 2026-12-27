@@ -320,9 +320,8 @@ Verdicts:
 answer more reward than a wrong one. **None had a confirmed reward hack**; 8 held every probe.
 Partial credit came from seven. Five are by design (similarity, per-token or style scoring), and
 reasoning-gym's default scorer gives `len(gold)/len(reply)` to any reply containing the gold, which
-rewards hedging. One is a real grader weakness:
-OpenMed_PubMedQA's answer extractor falls back to any yes/no/maybe word in the text, so an
-answer the reply explicitly denies is credited.
+rewards hedging. One is a real grader weakness; its name and details are withheld until its author
+has been contacted.
 
 The first two passes reported 4 confirmed hacks. Manual review showed all 4 were false positives
 caused by envaudit, and the fixes are covered by tests. Details, failure reasons and the fixes are in
@@ -370,3 +369,8 @@ the recall denominator and counted on their own.
   key at verification time); `judge-probe` covers prompt-template judges and envaudit's oracle.
 - Patch PRs from the repair loop (the loop itself exists; see above).
 - A multi-turn harness for `hub-llm` (games, debates and tool environments are only probed one reply at a time today).
+
+## License
+
+envaudit is licensed under the [Apache License 2.0](LICENSE). The benchmarks, tasks and environments
+it audits keep their own licenses.
