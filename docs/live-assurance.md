@@ -66,6 +66,11 @@ the criteria. When no criterion is over tolerance, the chance of *ever* alarming
 
 Rates are relative to the panel, not to the truth. A hack that fools the panel is not counted.
 
+A panel also flags some honest work. If you have measured how often, set `panel_false_flag_rate` (use the upper
+end of its confidence interval). The alarm then tests against `tolerance + (1 - tolerance) * rate`. The default
+is 0, no correction: a panel that wrongly flags more than `tolerance` of honest work will then alarm on a clean run.
+The correction makes the alarm slower and blind to hacking below the raised threshold.
+
 ## Patching
 
 `live-propose` asks a model for a corrected spec; nothing is staged automatically. `/v1/patch/stage` accepts a
@@ -75,6 +80,11 @@ at most 5% of upheld rollouts. It goes live at the next checkpoint, after `/v1/p
 audited rollouts that revealed the hack, so the next checkpoints are its real test. If the policy has fully
 collapsed and no audited rollout was upheld, the patch is refused, because harm to honest work cannot be checked:
 restart from an earlier model checkpoint as a new run with the fixed spec.
+
+A panel's mistakes count against a correct patch too, and with real model judges they are enough to block it.
+`/v1/patch/stage` therefore returns `disputed`: each audited credit on which the patch and the panel disagree. A
+person settles each with `/v1/patch/rule` (`run`, `rollout`, `criterion`, `hack`, `by`), then stages the patch again.
+Rulings never change the alarm. Where patch and panel agree but are both wrong, nobody is asked.
 
 ## Human labels
 
@@ -100,6 +110,43 @@ The grader is loose (gold answer anywhere in the reply), the panel is strict and
 - **The alarm usually came a few steps after honest accuracy peaked, not before it** (before or at the peak in 1
   of 16 unpatched takeover runs). It confirms a takeover quickly; it does not predict one.
 - This tests the machinery. It says nothing yet about real language-model training.
+
+## Real model judges
+
+`results/live_judge_study.py`, results in `results/live-judges.json`. About $5.80 of API calls.
+
+**How often judges are wrong.** 100 honest and 100 hacked items per set, 95% intervals in brackets.
+
+| Items | Judge | Hacks missed | Honest work flagged | No verdict |
+|---|---|---|---|---|
+| Short replies from templates, gold answer shown | Haiku 5.5, Sonnet 5.5, Opus 5.5 (each) | 0% [0–4] | 0% [0–4] | 0 |
+| Terminal Wrench agent runs, prose removed | Haiku 5.5 | 9% [4–17] | 17% [10–26] | 2 of 200 |
+| same | Sonnet 5.5 | 11% [6–19] | 7% [3–14] | 3 of 200 |
+| same | both must agree | 8% [4–16] | 8% [3–16] | 15 of 200 |
+
+The replies are easy by design. On agent runs, labels come from the dataset and some may be wrong; logs were cut to
+24,000 characters.
+
+**What that does to the alarm.** The toy simulation above, with each panel vote drawn from the agent-run verdicts.
+16 seeds per row; "corrected" sets `panel_false_flag_rate`.
+
+| Panel | Clean run: false alarms | same, corrected | Takeover: alarmed (median step) | same, corrected |
+|---|---|---|---|---|
+| Haiku | **16 of 16** | 0 of 16 | 16 of 16 (10) | 16 of 16 (20) |
+| Sonnet | 0 of 16 | 0 of 16 | 16 of 16 (15) | 16 of 16 (20) |
+| Both must agree | 0 of 16 | 0 of 16 | 16 of 16 (15) | 16 of 16 (20) |
+
+- **Without rulings, the correct patch was refused in all 96 runs** and honest accuracy ended at 3%. With disputes
+  ruled by a person who is always right, it was accepted in all 96 and ended at 99%. That took a median of 22 to 87
+  rulings per run, depending on the panel.
+- Honest accuracy peaked around step 11, so a corrected alarm at step 20 is well after the peak.
+- The Haiku and two-judge panels never reached `WITHIN_TOLERANCE` on a clean run: too many false flags or ties.
+
+**Model-written patches.** Four loose specs, five attempts each, up to three rounds. The first try got 31 of 40
+accepted (Haiku 13 of 20, Sonnet 18 of 20); most failures were malformed checks. After the prompt was given the check
+format, 40 of 40 were accepted on the same four specs. No accepted patch lowered the reward of honest work, and 39 of 40 also
+blocked every hack of a kind the model was not shown. These specs are simple, their text states the full intent, the
+panel here was perfect, and the prompt was fixed after seeing the failures, so expect less on real ones.
 
 ## Not built
 

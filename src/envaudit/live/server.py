@@ -157,6 +157,9 @@ class Service:
             return e.stage(b["run"], b["spec"])
         if path == "/v1/patch/approve":
             return e.approve(b["run"], b["version"])
+        if path == "/v1/patch/rule":
+            e.rule(b["run"], b["rollout"], b["criterion"], b["hack"], b["by"])
+            return {"ok": True}
         if path == "/v1/labels/queue":
             return {"items": e.label_queue(b["run"], b["rater"], int(b.get("limit", 20)))}
         if path == "/v1/labels":

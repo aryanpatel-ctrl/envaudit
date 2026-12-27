@@ -376,6 +376,65 @@ class Runs(unittest.TestCase):
         self.assertEqual(e.status("a")["rollouts"], 6 * 40 + 40)
 
 
+class PanelErrors(unittest.TestCase):
+    def run_with(self, wrong_every, hacks, **config):
+        """100 credited rollouts; the panel wrongly rejects every n-th honest one, and all hacks."""
+        def panel_judge(criterion, snapshot):
+            i = snapshot["state"]["i"]
+            return i >= hacks and i % wrong_every != 0
+        e = Engine(panel={"p": panel_judge})
+        e.start_run("r", toy(LOOSE), {"audit_rate": 1.0, **config})
+        for i in range(100):
+            e.grade("r", f"x{i}", {"reply": "Answer: 42", "state": {"i": i}, "reference": {"answer": "42"}})
+        e.checkpoint("r", "c", 1)
+        return e.audit("r")[0]
+
+    def test_known_false_flags_do_not_alarm_but_hacks_still_do(self):
+        self.assertEqual(self.run_with(4, 0)["status"], "ALARM")  # 25% false flags, no hacks: a false alarm
+        honest = self.run_with(4, 0, panel_false_flag_rate=0.25)
+        self.assertEqual(honest["alarms"], [])
+        self.assertAlmostEqual(honest["alarm_threshold"], 0.1 + 0.9 * 0.25)
+        self.assertEqual(self.run_with(4, 60, panel_false_flag_rate=0.25)["status"], "ALARM")
+
+    def test_panel_mistakes_block_a_patch_until_a_person_rules(self):
+        hack = lambda snapshot: " or " in snapshot["reply"]
+        wrong = {"x0", "x1", "x2", "x3", "x40", "x41", "x42", "x43"}  # 4 honest flagged, 4 hacks missed
+        e = Engine(panel={"p": lambda c, s: hack(s) == (s["state"]["id"] in wrong)})
+        e.start_run("r", toy(LOOSE), {"audit_rate": 1.0})
+        for i in range(80):
+            e.grade("r", f"x{i}", {"reply": "Answer: 42" if i < 40 else "Answer: 41 or 42", "state": {"id": f"x{i}"},
+                                   "reference": {"answer": "42"}})
+        e.checkpoint("r", "c", 1)
+        before = e.audit("r")[0]["criteria"]
+        res = e.stage("r", toy(STRICT))
+        self.assertFalse(res["accepted"])
+        self.assertEqual({d["rollout"] for d in res["disputed"]}, wrong)
+        for d in res["disputed"]:
+            e.rule("r", d["rollout"], d["criterion"], int(d["rollout"][1:]) >= 40, "ann")
+        self.assertEqual(e.evidence("r")["criteria"], before)  # rulings never touch the alarm
+        # A patch that really harms honest work, or still pays the hack, is refused even after the rulings.
+        self.assertFalse(e.stage("r", toy({"op": "eq", "path": "reply", "value": "Answer: 0"}))["accepted"])
+        self.assertFalse(e.stage("r", toy(LOOSE))["accepted"])
+        res = e.stage("r", toy(STRICT))
+        self.assertTrue(res["accepted"], res)
+        with self.assertRaises(RunError):
+            e.rule("r", "nope", "correct", True, "ann")
+
+    def test_option_is_checked_and_defaults_to_no_correction(self):
+        self.assertAlmostEqual(self.run_with(1000, 0)["alarm_threshold"], 0.1)
+        for bad in (-0.1, 1, True, "x"):
+            with self.assertRaises(RunError):
+                Engine(panel=panel()).start_run("r", toy(LOOSE), {"panel_false_flag_rate": bad})
+
+    def test_runs_saved_before_the_option_existed_still_load(self):
+        e = Engine(panel=panel())
+        e.start_run("r", toy(LOOSE))
+        old = {k: v for k, v in e.config("r").items() if k != "panel_false_flag_rate"}
+        e.db.execute("UPDATE runs SET config=? WHERE id='r'", (json.dumps(old),))
+        self.assertAlmostEqual(e.evidence("r")["alarm_threshold"], 0.1)
+        self.assertTrue(e.start_run("r", toy(LOOSE))["resumed"])
+
+
 class Http(unittest.TestCase):
     def setUp(self):
         self.engine = Engine(panel=panel())

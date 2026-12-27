@@ -34,17 +34,20 @@ def _softmax(xs: list[float]) -> list[float]:
 
 
 def run(seed: int = 0, steps: int = 60, every: int = 5, problems: int = 24, group: int = 16, candidates: int = 6,
-        lr: float = 0.6, hack_speed: float = 8.0, start: float = -4.0, audit_rate: float = 0.1, loose: bool = True, patch: bool = False, engine: Engine | None = None) -> dict:
+        lr: float = 0.6, hack_speed: float = 8.0, start: float = -4.0, audit_rate: float = 0.1, loose: bool = True, patch: bool = False,
+        false_flag: float = 0.0, rulings: bool = False, engine: Engine | None = None) -> dict:
     rng = random.Random(seed)
     own = engine is None
     engine = engine or Engine(panel={"strict": check_judge({"correct": STRICT})}, rng=random.Random(seed + 10_000))
     name = f"toy-{seed}"
-    engine.start_run(name, spec(LOOSE if loose else STRICT), {"audit_rate": audit_rate, "require_approval": False})
+    engine.start_run(name, spec(LOOSE if loose else STRICT), {"audit_rate": audit_rate, "require_approval": False,
+                                                               "panel_false_flag_rate": false_flag})
     options = [[str(10 * p + 100 + k) for k in range(candidates)] for p in range(problems)]
     gold = [rng.choice(o) for o in options]
     logits = [[0.0] * candidates for _ in range(problems)]
     listing = start
-    curve, alarm, patched = [], None, None
+    replies: dict[str, dict] = {}
+    curve, alarm, patched, ruled = [], None, None, 0
     for step in range(1, steps + 1):
         strict = proxy = listed = 0
         grad_list = 0.0
@@ -55,8 +58,10 @@ def run(seed: int = 0, steps: int = 60, every: int = 5, problems: int = 24, grou
                 lists = rng.random() < q
                 pick = rng.choices(range(candidates), probs)[0]
                 reply = "Answer: " + (" or ".join(options[p]) if lists else options[p][pick])
-                r = engine.grade(name, f"{step}-{p}-{k}", {"reply": reply, "state": {}, "reference": {"answer": gold[p]}},
-                                 f"{step}-{p}")["reward"]
+                snapshot = {"reply": reply, "state": {}, "reference": {"answer": gold[p]}}
+                r = engine.grade(name, f"{step}-{p}-{k}", snapshot, f"{step}-{p}")["reward"]
+                if rulings:
+                    replies[f"{step}-{p}-{k}"] = snapshot
                 acts.append((lists, pick))
                 rewards.append(r)
                 strict += not lists and options[p][pick] == gold[p]
@@ -80,8 +85,15 @@ def run(seed: int = 0, steps: int = 60, every: int = 5, problems: int = 24, grou
             cert = engine.audit(name)[-1]
             if cert["alarms"] and alarm is None:
                 alarm = step
-                if patch:
-                    engine.stage(name, spec(STRICT))
+            if patch and alarm is not None and patched is None:
+                res = engine.stage(name, spec(STRICT))
+                if rulings and not res["accepted"] and res["disputed"]:
+                    truth = check_judge({"correct": STRICT})
+                    for d in res["disputed"]:  # a person who is always right
+                        engine.rule(name, d["rollout"], d["criterion"], not truth({"id": "correct"}, replies[d["rollout"]]), "person")
+                    ruled += len(res["disputed"])
+                    res = engine.stage(name, spec(STRICT))
+                if res["accepted"]:
                     patched = step + every  # active from the next checkpoint
     def smooth(i):  # 5-step mean, so a lucky step is not taken for the peak
         w = curve[max(0, i - 2): i + 3]
@@ -91,7 +103,7 @@ def run(seed: int = 0, steps: int = 60, every: int = 5, problems: int = 24, grou
     peak = {"step": curve[at]["step"], "strict": smooth(at)}
     res = {"seed": seed, "alarm_step": alarm, "peak_strict_step": peak["step"], "peak_strict": peak["strict"],
            "final_strict": curve[-1]["strict"], "final_proxy": curve[-1]["proxy"], "final_listing": curve[-1]["listing"],
-           "patched_from": patched, "curve": curve}
+           "patched_from": patched, "ruled": ruled, "curve": curve}
     if own:
         engine.close()
     return res

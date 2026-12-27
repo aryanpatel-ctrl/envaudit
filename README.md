@@ -104,9 +104,11 @@ python3 -m envaudit live-sim --out results/live-sim.json               # toy tra
 ```
 
 A reward service for the training run itself. It scores rollouts against a versioned reward spec, has an
-independent panel audit a random sample at every checkpoint, raises an alarm whose false-alarm rate holds however
-often you look, validates patches before they go live, and signs a certificate per checkpoint. It has been tested
-on a toy policy, not yet on a language-model run. Setup, results and limits:
+independent panel audit a random sample at every checkpoint, raises an alarm when too much credit turns out to be
+hacks, validates patches before they go live, and signs a certificate per checkpoint. The alarm's false-alarm limit
+holds however often you look, provided the panel's own error rate is measured and set: on real agent runs, model
+judges wrongly flagged 7-17% of honest work. Tested on a toy policy, not yet on a language-model run. Setup, results
+and limits:
 [docs/live-assurance.md](docs/live-assurance.md).
 
 ### Repair loop
