@@ -209,17 +209,24 @@ def ensure_image(platform: str = NATIVE) -> str:
     return tag
 
 
-def docker_command(spec: InstallSpec, outdir: Path, n: int, name: str, platform: str = NATIVE) -> list[str]:
-    """The sandbox: non-root, no capabilities, resource limits, two mounts, no host secrets."""
-    image = IMAGE + ("-amd64" if platform == AMD64 else "")
+def sandbox_command(name: str, outdir: Path, image: str, script: str, platform: str = NATIVE,
+                    env: dict[str, str] | None = None) -> list[str]:
+    """`docker run` for untrusted code: non-root, no capabilities, resource limits, two mounts, no host secrets."""
+    env = {"HOME": "/tmp", "UV_CACHE_DIR": "/tmp/uv-cache", "HF_HOME": "/tmp/hf", "HF_HUB_DISABLE_TELEMETRY": "1",
+           "TOKENIZERS_PARALLELISM": "false", **(env or {})}
     return ["docker", "run", "--rm", "--name", name, "--label", f"{LABEL}=1",
             *(["--platform", platform] if platform else []),
             "--memory", "3g", "--cpus", "2", "--pids-limit", "512",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534",
-            "-e", "HOME=/tmp", "-e", "UV_CACHE_DIR=/tmp/uv-cache", "-e", "HF_HOME=/tmp/hf",
-            "-e", "HF_HUB_DISABLE_TELEMETRY=1", "-e", "TOKENIZERS_PARALLELISM=false",
+            *[x for k, v in env.items() for x in ("-e", f"{k}={v}")],
             "-v", f"{SRC}:/envaudit/src:ro", "-v", f"{outdir.resolve()}:/out",
-            "--entrypoint", "bash", image, "-c", container_script(spec, n)]
+            "--entrypoint", "bash", image, "-c", script]
+
+
+def docker_command(spec: InstallSpec, outdir: Path, n: int, name: str, platform: str = NATIVE) -> list[str]:
+    """The sandbox: non-root, no capabilities, resource limits, two mounts, no host secrets."""
+    image = IMAGE + ("-amd64" if platform == AMD64 else "")
+    return sandbox_command(name, outdir, image, container_script(spec, n), platform)
 
 
 @dataclass

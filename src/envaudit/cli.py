@@ -143,7 +143,13 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["openenv-audit"]:  # OpenEnv (Hugging Face) environments, each in a network-isolated sandbox
         from .openenv_audit import main as oe_main
         return oe_main(argv[1:])
-    ap =argparse.ArgumentParser(prog="envaudit", description="Audit and certify Harbor-format RL tasks.")
+    if argv[:1] == ["inspect-probe"]:  # runs inside a Python environment that has inspect_ai installed
+        from .inspectprobe import main as ip_main
+        return ip_main(argv[1:])
+    if argv[:1] == ["inspect-audit"]:  # Inspect tasks from GitHub or the Inspect Evals register, sandboxed
+        from .inspectaudit import main as ia_main
+        return ia_main(argv[1:])
+    ap = argparse.ArgumentParser(prog="envaudit", description="Audit and certify Harbor-format RL tasks.")
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="command", required=True)
     for name, help_ in (("scan", "static rules only; nothing is executed"),

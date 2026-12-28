@@ -95,6 +95,20 @@ under the same lockdown. Results land in `results/hub-audit/` as per-environment
 (resumable), `summary.json` and `summary.md`. Environments that need tools, a judge model, a
 sandbox or several turns are filtered out of `--top`, since they cannot be scored offline.
 
+### Inspect evals (`inspect-probe`, `inspect-audit`)
+
+```bash
+envaudit inspect-probe src/my_eval/task.py@my_task      # your own Inspect task, in its own environment
+envaudit inspect-audit --register openbookqa            # someone else's, in a locked-down container
+```
+
+Checks the scorer of an [Inspect](https://inspect.aisi.org.uk/) task without calling a model. Scripted
+replies go through the task's own solver and scorer: replies that must not earn full credit (no answer, a
+list of candidates, the right answer denied or replaced) and correct replies that must. `inspect-audit`
+runs evals from GitHub or the Inspect Evals register, each in its own sandbox. Scorers that use a judge
+model and tasks that need a sandbox are reported, not judged. Guide:
+[docs/inspect-evals.md](docs/inspect-evals.md).
+
 ### During training (`live-serve`)
 
 ```bash
